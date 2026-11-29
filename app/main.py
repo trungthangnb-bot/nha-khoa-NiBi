@@ -1257,10 +1257,27 @@ def dashboard(branch: str = "", user=Depends(admin_only)):
         overdue = conn.execute(
             f"SELECT COUNT(*) FROM appointments a WHERE a.status='Chờ đến' AND a.appt_date<? {a_where}",
             [iso] + a_params).fetchone()[0]
+        appts_today = conn.execute(
+            f"SELECT COUNT(*) FROM appointments a WHERE a.status='Chờ đến' AND a.appt_date=? {a_where}",
+            [iso] + a_params).fetchone()[0]
+
+        sensitive = ("patient_edit", "patient_delete", "treatment_edit", "treatment_delete", "payment_delete")
+        s_placeholders = ','.join('?' * len(sensitive))
+        alerts_today = conn.execute(
+            f"SELECT COUNT(*) FROM audit_logs WHERE action IN ({s_placeholders}) AND substr(at,1,10)=?",
+            list(sensitive) + [iso]
+        ).fetchone()[0]
+        alerts_unread = conn.execute(
+            f"SELECT COUNT(*) FROM audit_logs WHERE action IN ({s_placeholders}) AND is_read=0",
+            list(sensitive)
+        ).fetchone()[0]
+
         out = {"patients": patients, "visits_today": visits_today, "visits_month": visits_month,
                "debt": {"total": sum(g["debt"] for g in groups), "patients": len(groups), "top": [
                    {k: g[k] for k in ("patient_id", "name", "phone", "debt", "oldest")} for g in groups[:6]]},
-               "upcoming": upcoming, "overdue": overdue, "revenue": None}
+               "upcoming": upcoming, "overdue": overdue, "appts_today": appts_today,
+               "alerts_today": alerts_today, "alerts_unread": alerts_unread,
+               "revenue": None}
         if user["role"] == "admin":
             keys = month_keys(12)
             collected, billed = revenue_blocks(conn, branch, keys[0] + "-01", iso)
@@ -1535,15 +1552,17 @@ def get_admin_alerts(limit: int = 50, user=Depends(admin_only)):
     sensitive = ("patient_edit", "patient_delete", "treatment_edit", "treatment_delete", "payment_delete")
     where = f"WHERE action IN ({','.join('?' * len(sensitive))})"
     params = list(sensitive)
+    today_iso = dt.date.today().isoformat()
     with db() as conn:
         unread = conn.execute(f"SELECT COUNT(*) FROM audit_logs {where} AND is_read=0", params).fetchone()[0]
+        today_count = conn.execute(f"SELECT COUNT(*) FROM audit_logs {where} AND substr(at,1,10)=?", params + [today_iso]).fetchone()[0]
         rows = conn.execute(f"SELECT * FROM audit_logs {where} ORDER BY id DESC LIMIT ?", params + [limit]).fetchall()
     items = []
     for r in rows:
         d = dict(r)
         d["changes"] = json.loads(d["changes"] or "[]")
         items.append(d)
-    return {"items": items, "unread": unread}
+    return {"items": items, "unread": unread, "today_count": today_count}
 
 
 class MarkAlertReadIn(BaseModel):

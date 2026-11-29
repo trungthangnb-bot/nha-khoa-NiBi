@@ -444,6 +444,53 @@
                     </div>
                 </div>
 
+                <!-- Real-time Alerts & Today Actions (Cảnh Báo Sửa Đổi Bệnh Án & Lịch Hẹn Tái Khám) -->
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-3 md:gap-4">
+                    <!-- Thẻ 1: Cảnh Báo Sửa Đổi Bệnh Án (Admin) -->
+                    <div onclick="toggleAdminAlertsModal()" id="dashboard-audit-card"
+                         class="admin-only bg-white p-4 rounded-2xl border border-slate-200 shadow-sm cursor-pointer hover:border-amber-400 hover:shadow-md transition flex items-center justify-between group select-none"
+                         title="Nhấp để xem chi tiết lịch sử sửa đổi bệnh án và viện phí">
+                        <div class="flex items-center gap-3.5 min-w-0">
+                            <div id="dashboard-audit-icon-box" class="w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center text-xl flex-shrink-0 group-hover:bg-amber-500 group-hover:text-white transition shadow-sm">
+                                <i class="fa-solid fa-triangle-exclamation"></i>
+                            </div>
+                            <div class="min-w-0">
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <p class="text-xs font-bold text-slate-800 uppercase tracking-wider group-hover:text-amber-700 transition">Cảnh báo sửa đổi bệnh án</p>
+                                    <span id="dashboard-audit-badge" class="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-slate-100 text-slate-600 transition">0 thay đổi hôm nay</span>
+                                </div>
+                                <p id="dashboard-audit-subtext" class="text-xs text-slate-500 mt-1 truncate">Hôm nay chưa có sửa đổi bệnh án • Bấm vào để kiểm tra</p>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1.5 text-xs font-bold text-amber-700 bg-amber-50 group-hover:bg-amber-100 px-3 py-1.5 rounded-xl transition flex-shrink-0 ml-2">
+                            <span>Chi tiết</span>
+                            <i class="fa-solid fa-chevron-right text-[10px] group-hover:translate-x-0.5 transition"></i>
+                        </div>
+                    </div>
+
+                    <!-- Thẻ 2: Lịch Hẹn & Tái Khám Hôm Nay -->
+                    <div onclick="openTodayAppointments()" id="dashboard-appts-card"
+                         class="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm cursor-pointer hover:border-teal-400 hover:shadow-md transition flex items-center justify-between group select-none"
+                         title="Nhấp để xem danh sách lịch hẹn và bệnh nhân tái khám hôm nay">
+                        <div class="flex items-center gap-3.5 min-w-0">
+                            <div id="dashboard-appts-icon-box" class="w-12 h-12 rounded-2xl bg-teal-50 text-teal-600 flex items-center justify-center text-xl flex-shrink-0 group-hover:bg-teal-600 group-hover:text-white transition shadow-sm">
+                                <i class="fa-solid fa-calendar-check"></i>
+                            </div>
+                            <div class="min-w-0">
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <p class="text-xs font-bold text-slate-800 uppercase tracking-wider group-hover:text-teal-700 transition">Lịch hẹn tái khám</p>
+                                    <span id="dashboard-appts-badge" class="px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-slate-100 text-slate-600 transition">0 ca hôm nay</span>
+                                </div>
+                                <p id="dashboard-appts-subtext" class="text-xs text-slate-500 mt-1 truncate">Hôm nay không có ca hẹn • Bấm vào để xem lịch</p>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1.5 text-xs font-bold text-teal-700 bg-teal-50 group-hover:bg-teal-100 px-3 py-1.5 rounded-xl transition flex-shrink-0 ml-2">
+                            <span>Xem lịch</span>
+                            <i class="fa-solid fa-chevron-right text-[10px] group-hover:translate-x-0.5 transition"></i>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- Admin 12-Month Revenue Chart -->
                 <div class="admin-only bg-white p-5 rounded-2xl border border-slate-200 shadow-sm space-y-4">
                     <div class="flex items-center justify-between flex-wrap gap-2">
@@ -498,7 +545,10 @@
                                 <div class="w-8 h-8 rounded-lg bg-teal-100 text-teal-600 flex items-center justify-center text-sm font-bold">
                                     <i class="fa-solid fa-calendar-day"></i>
                                 </div>
-                                <h3 class="font-bold text-slate-800 text-sm md:text-base">Lịch hẹn trong 7 ngày tới</h3>
+                                <h3 class="font-bold text-slate-800 text-sm md:text-base flex items-center gap-2">
+                                    <span>Lịch hẹn tái khám</span>
+                                    <span id="appts-header-today-badge" class="hidden px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-rose-600 text-white shadow-sm">0 ca hôm nay</span>
+                                </h3>
                             </div>
                             <button onclick="switchTab('appointments')" class="text-xs text-teal-600 hover:underline font-semibold">Xem tất cả</button>
                         </div>

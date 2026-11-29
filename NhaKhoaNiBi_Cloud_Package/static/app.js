@@ -673,22 +673,149 @@ async function loadDashboard() {
             }
         }
 
+        // ───────── Update Cảnh Báo Sửa Đổi Bệnh Án (Admin) ─────────
+        const auditCard = document.getElementById('dashboard-audit-card');
+        const auditBadge = document.getElementById('dashboard-audit-badge');
+        const auditSubtext = document.getElementById('dashboard-audit-subtext');
+        const auditIconBox = document.getElementById('dashboard-audit-icon-box');
+        const alertsToday = data.alerts_today || 0;
+        const alertsUnread = data.alerts_unread || 0;
+
+        if (auditBadge && auditSubtext) {
+            if (alertsToday > 0) {
+                auditBadge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-black bg-rose-600 text-white shadow-sm flex items-center gap-1.5 animate-pulse';
+                auditBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-white inline-block"></span>${alertsToday} thay đổi hôm nay`;
+                auditSubtext.innerHTML = `<b class="text-rose-600 font-bold">Hôm nay có ${alertsToday} lượt sửa/xóa bệnh án hoặc viện phí</b> • Bấm để xem chi tiết`;
+                if (auditCard) {
+                    auditCard.className = 'admin-only bg-gradient-to-r from-amber-50/80 via-rose-50/40 to-white p-4 rounded-2xl border-2 border-rose-300 shadow-sm cursor-pointer hover:border-rose-400 hover:shadow-md transition flex items-center justify-between group select-none ring-2 ring-rose-100';
+                }
+                if (auditIconBox) {
+                    auditIconBox.className = 'w-12 h-12 rounded-2xl bg-rose-100 text-rose-600 flex items-center justify-center text-xl flex-shrink-0 group-hover:bg-rose-600 group-hover:text-white transition shadow-sm';
+                }
+            } else if (alertsUnread > 0) {
+                auditBadge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-black bg-amber-600 text-white shadow-sm flex items-center gap-1.5';
+                auditBadge.innerHTML = `${alertsUnread} cảnh báo chưa đọc`;
+                auditSubtext.innerHTML = `Có <b>${alertsUnread}</b> cảnh báo sửa đổi chưa kiểm tra • Bấm để xem chi tiết`;
+                if (auditCard) {
+                    auditCard.className = 'admin-only bg-amber-50/30 p-4 rounded-2xl border border-amber-300 shadow-sm cursor-pointer hover:border-amber-400 hover:shadow-md transition flex items-center justify-between group select-none';
+                }
+                if (auditIconBox) {
+                    auditIconBox.className = 'w-12 h-12 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center text-xl flex-shrink-0 group-hover:bg-amber-600 group-hover:text-white transition shadow-sm';
+                }
+            } else {
+                auditBadge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600';
+                auditBadge.innerHTML = '0 thay đổi hôm nay';
+                auditSubtext.innerHTML = 'Hôm nay không có sửa đổi hoặc xóa hồ sơ nào • Dữ liệu an toàn';
+                if (auditCard) {
+                    auditCard.className = 'admin-only bg-white p-4 rounded-2xl border border-slate-200 shadow-sm cursor-pointer hover:border-amber-400 hover:shadow-md transition flex items-center justify-between group select-none';
+                }
+                if (auditIconBox) {
+                    auditIconBox.className = 'w-12 h-12 rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center text-xl flex-shrink-0 group-hover:bg-amber-500 group-hover:text-white transition shadow-sm';
+                }
+            }
+        }
+
+        // Sync header bell badge
+        const adminAlertBadge = document.getElementById('admin-alert-badge');
+        if (adminAlertBadge) {
+            const totalAlertCount = alertsToday > 0 ? alertsToday : alertsUnread;
+            if (totalAlertCount > 0) {
+                adminAlertBadge.textContent = totalAlertCount > 99 ? '99+' : totalAlertCount;
+                adminAlertBadge.classList.remove('hidden');
+            } else {
+                adminAlertBadge.classList.add('hidden');
+            }
+        }
+
+        // ───────── Update Lịch Hẹn & Tái Khám Hôm Nay ─────────
+        const apptsToday = data.appts_today || 0;
+        const apptsCard = document.getElementById('dashboard-appts-card');
+        const apptsBadge = document.getElementById('dashboard-appts-badge');
+        const apptsSubtext = document.getElementById('dashboard-appts-subtext');
+        const apptsIconBox = document.getElementById('dashboard-appts-icon-box');
+        const apptsHeaderTodayBadge = document.getElementById('appts-header-today-badge');
+
+        if (apptsBadge && apptsSubtext) {
+            if (apptsToday > 0) {
+                apptsBadge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-black bg-rose-600 text-white shadow-sm flex items-center gap-1.5 animate-pulse';
+                apptsBadge.innerHTML = `<span class="w-1.5 h-1.5 rounded-full bg-white inline-block"></span>${apptsToday} ca hẹn hôm nay`;
+                apptsSubtext.innerHTML = `<b class="text-rose-600 font-bold">Hôm nay có ${apptsToday} bệnh nhân hẹn khám / tái khám</b> • Bấm để xem danh sách`;
+                if (apptsCard) {
+                    apptsCard.className = 'bg-gradient-to-r from-teal-50/80 via-emerald-50/40 to-white p-4 rounded-2xl border-2 border-teal-400 shadow-sm cursor-pointer hover:border-teal-500 hover:shadow-md transition flex items-center justify-between group select-none ring-2 ring-teal-100';
+                }
+                if (apptsIconBox) {
+                    apptsIconBox.className = 'w-12 h-12 rounded-2xl bg-teal-600 text-white flex items-center justify-center text-xl flex-shrink-0 group-hover:bg-teal-700 transition shadow-sm';
+                }
+            } else {
+                apptsBadge.className = 'px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-slate-100 text-slate-600';
+                apptsBadge.innerHTML = '0 ca hôm nay';
+                apptsSubtext.innerHTML = 'Hôm nay không có ca hẹn nào • Bấm để xem lịch tuần tới';
+                if (apptsCard) {
+                    apptsCard.className = 'bg-white p-4 rounded-2xl border border-slate-200 shadow-sm cursor-pointer hover:border-teal-400 hover:shadow-md transition flex items-center justify-between group select-none';
+                }
+                if (apptsIconBox) {
+                    apptsIconBox.className = 'w-12 h-12 rounded-2xl bg-teal-50 text-teal-600 flex items-center justify-center text-xl flex-shrink-0 group-hover:bg-teal-600 group-hover:text-white transition shadow-sm';
+                }
+            }
+        }
+
+        if (apptsHeaderTodayBadge) {
+            if (apptsToday > 0) {
+                apptsHeaderTodayBadge.textContent = `${apptsToday} ca hôm nay`;
+                apptsHeaderTodayBadge.classList.remove('hidden');
+            } else {
+                apptsHeaderTodayBadge.classList.add('hidden');
+            }
+        }
+
+        // Sync sidebar and mobile appointment badges
+        const badgeSide = document.getElementById('badge-appt-today');
+        const badgeMob = document.getElementById('mobile-badge-appt');
+        const badgeDrawer = document.getElementById('badge-appt-today-drawer');
+        if (apptsToday > 0) {
+            if (badgeSide) { badgeSide.textContent = apptsToday; badgeSide.classList.remove('hidden'); }
+            if (badgeMob) badgeMob.classList.remove('hidden');
+            if (badgeDrawer) { badgeDrawer.textContent = apptsToday; badgeDrawer.classList.remove('hidden'); }
+        } else {
+            if (badgeSide) badgeSide.classList.add('hidden');
+            if (badgeMob) badgeMob.classList.add('hidden');
+            if (badgeDrawer) badgeDrawer.classList.add('hidden');
+        }
+
         // Upcoming Appts List
         const apptsContainer = document.getElementById('upcoming-appts-list');
         if (apptsContainer) {
             const list = data.upcoming || [];
+            const todayIso = new Date().toISOString().split('T')[0];
+
+            let html = '';
+            if (apptsToday > 0) {
+                html += `
+                    <div onclick="openTodayAppointments()" class="p-2.5 mb-2 bg-gradient-to-r from-teal-50 to-emerald-50 hover:from-teal-100 hover:to-emerald-100 border border-teal-200 rounded-xl flex items-center justify-between text-xs text-teal-900 font-bold cursor-pointer transition shadow-sm">
+                        <div class="flex items-center gap-2">
+                            <span class="w-2 h-2 rounded-full bg-rose-500 animate-ping inline-block"></span>
+                            <span>Hôm nay có <b class="text-rose-600">${apptsToday}</b> ca hẹn cần đón tiếp</span>
+                        </div>
+                        <span class="text-teal-700 text-[11px] font-extrabold flex items-center gap-1">Xem ngay <i class="fa-solid fa-arrow-right text-[10px]"></i></span>
+                    </div>
+                `;
+            }
+
             if (list.length === 0) {
-                apptsContainer.innerHTML = '<p class="text-xs text-slate-400 py-3 text-center">Không có lịch hẹn nào trong 7 ngày tới</p>';
+                html += '<p class="text-xs text-slate-400 py-3 text-center">Không có lịch hẹn nào trong 7 ngày tới</p>';
             } else {
-                apptsContainer.innerHTML = list.map(a => `
-                    <div class="py-2.5 flex items-center justify-between text-xs hover:bg-slate-50 rounded-xl px-2 transition">
+                html += list.map(a => {
+                    const isToday = a.appt_date === todayIso;
+                    return `
+                    <div class="py-2.5 flex items-center justify-between text-xs hover:bg-slate-50 rounded-xl px-2 transition ${isToday ? 'bg-amber-50/60 border border-amber-200/80 my-1 rounded-xl' : ''}">
                         <div class="min-w-0 pr-2">
-                            <p class="font-bold text-slate-800 truncate cursor-pointer hover:text-teal-600" onclick="openPatientDetail(${a.patient_id})">
-                                ${escapeHtml(a.patient_name)}
-                                <span class="ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold ${a.kind === 'tai_kham' ? 'bg-teal-50 text-teal-700' : 'bg-blue-50 text-blue-700'}">${a.kind === 'tai_kham' ? 'Tái khám' : 'Hẹn khám'}</span>
+                            <p class="font-bold text-slate-800 truncate cursor-pointer hover:text-teal-600 flex items-center gap-1.5 flex-wrap" onclick="openPatientDetail(${a.patient_id})">
+                                <span>${escapeHtml(a.patient_name)}</span>
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${a.kind === 'tai_kham' ? 'bg-teal-50 text-teal-700' : 'bg-blue-50 text-blue-700'}">${a.kind === 'tai_kham' ? 'Tái khám' : 'Hẹn khám'}</span>
+                                ${isToday ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-600 text-white shadow-sm animate-pulse">HÔM NAY</span>' : ''}
                             </p>
                             <p class="text-[11px] text-slate-500 mt-0.5">
-                                📅 <b>${a.appt_date}</b> ${a.appt_time ? `(${a.appt_time})` : ''} • ${escapeHtml(a.reason || 'Khám điều trị')}
+                                📅 <b class="${isToday ? 'text-rose-600' : ''}">${a.appt_date}</b> ${a.appt_time ? `(${a.appt_time})` : ''} • ${escapeHtml(a.reason || 'Khám điều trị')}
                             </p>
                         </div>
                         <div class="flex items-center gap-1 flex-shrink-0">
@@ -696,8 +823,9 @@ async function loadDashboard() {
                             <button onclick="quickUpdateApptStatus(${a.id}, 'Đã đến')" title="Đánh dấu đã đến" class="p-1.5 text-emerald-600 hover:bg-emerald-50 rounded-lg"><i class="fa-solid fa-check"></i></button>
                         </div>
                     </div>
-                `).join('');
+                `;}).join('');
             }
+            apptsContainer.innerHTML = html;
         }
     } catch (e) {
         showToast(e.message, 'error');
@@ -712,6 +840,12 @@ function formatShortMoney(v) {
         return (v / 1000000).toFixed(1).replace(/\.0$/, '') + 'Tr';
     }
     return Math.round(v / 1000) + 'K';
+}
+
+async function openTodayAppointments() {
+    currentApptFilter = 'today';
+    await switchTab('appointments');
+    await filterAppointments('today');
 }
 
 async function openAdminReports() {
@@ -1961,11 +2095,11 @@ async function filterAppointments(when) {
             const badgeSide = document.getElementById('badge-appt-today');
             const badgeMob = document.getElementById('mobile-badge-appt');
             const badgeDrawer = document.getElementById('badge-appt-today-drawer');
-            const totalPending = (data.counts.month !== undefined) ? data.counts.month : (data.counts.today || 0);
-            if (totalPending > 0) {
-                if (badgeSide) { badgeSide.textContent = totalPending; badgeSide.classList.remove('hidden'); }
+            const todayCount = (data.counts && data.counts.today !== undefined) ? data.counts.today : 0;
+            if (todayCount > 0) {
+                if (badgeSide) { badgeSide.textContent = todayCount; badgeSide.classList.remove('hidden'); }
                 if (badgeMob) badgeMob.classList.remove('hidden');
-                if (badgeDrawer) { badgeDrawer.textContent = totalPending; badgeDrawer.classList.remove('hidden'); }
+                if (badgeDrawer) { badgeDrawer.textContent = todayCount; badgeDrawer.classList.remove('hidden'); }
             } else {
                 if (badgeSide) badgeSide.classList.add('hidden');
                 if (badgeMob) badgeMob.classList.add('hidden');
@@ -3260,8 +3394,9 @@ async function checkAdminAlerts() {
         const res = await api('/api/admin/alerts?limit=1');
         const badge = document.getElementById('admin-alert-badge');
         if (badge) {
-            if (res.unread > 0) {
-                badge.textContent = res.unread > 99 ? '99+' : res.unread;
+            const count = (res.today_count !== undefined && res.today_count > 0) ? res.today_count : (res.unread || 0);
+            if (count > 0) {
+                badge.textContent = count > 99 ? '99+' : count;
                 badge.classList.remove('hidden');
             } else {
                 badge.classList.add('hidden');
@@ -3280,12 +3415,16 @@ async function loadAdminAlerts() {
 
     try {
         const res = await api('/api/admin/alerts?limit=50');
-        if (counter) counter.textContent = `${res.unread || 0} cảnh báo chưa đọc`;
+        if (counter) {
+            const todayStr = res.today_count !== undefined ? `${res.today_count} sửa đổi hôm nay • ` : '';
+            counter.textContent = `${todayStr}${res.unread || 0} chưa đọc`;
+        }
 
         const badge = document.getElementById('admin-alert-badge');
         if (badge) {
-            if (res.unread > 0) {
-                badge.textContent = res.unread > 99 ? '99+' : res.unread;
+            const count = (res.today_count !== undefined && res.today_count > 0) ? res.today_count : (res.unread || 0);
+            if (count > 0) {
+                badge.textContent = count > 99 ? '99+' : count;
                 badge.classList.remove('hidden');
             } else {
                 badge.classList.add('hidden');
