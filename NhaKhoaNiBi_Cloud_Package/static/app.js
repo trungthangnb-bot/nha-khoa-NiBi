@@ -1466,6 +1466,9 @@ function openPatientModal(editingPatient = null) {
     const form = document.getElementById('patient-form');
     form.reset();
     resetDuplicateNameBubble();
+    window._lastAiIntakeDraft = null;
+    stopSmartAudioRecordingIfActive();
+    refreshVoiceMemoryBadge();
 
     const title = document.getElementById('patient-modal-title');
     const btnSaveText = document.getElementById('btn-save-patient-text');
@@ -1526,6 +1529,8 @@ function openPatientModal(editingPatient = null) {
 
 function closePatientModal() {
     resetDuplicateNameBubble();
+    window._lastAiIntakeDraft = null;
+    stopSmartAudioRecordingIfActive();
     const modal = document.getElementById('patient-modal');
     if (modal) modal.classList.add('hidden');
 }
@@ -1637,6 +1642,39 @@ async function submitPatientForm() {
             } else {
                 const res = await api('/api/patients', { method: 'POST', body: payload });
                 showToast(`Tiếp đón thành công bệnh nhân ${name} (${res.code})`, 'success');
+
+                // Nếu phiên này dùng AI điền tự động, tự động so sánh các ô bác sĩ đã sửa để AI học cho lần sau
+                if (window._lastAiIntakeDraft) {
+                    const aiSnap = window._lastAiIntakeDraft;
+                    window._lastAiIntakeDraft = null;
+                    const finalData = {
+                        name: payload.name,
+                        phone: payload.phone,
+                        yob: payload.yob,
+                        address: payload.address,
+                        notes: payload.notes,
+                        category: payload.first_treatment?.category || '',
+                        procedure: payload.first_treatment?.procedure || '',
+                        tooth: payload.first_treatment?.tooth || '',
+                        cost: payload.first_treatment?.cost || 0,
+                        paid: payload.first_treatment?.paid || 0,
+                        method: payload.first_treatment?.method || '',
+                        next_date: payload.first_treatment?.next_date || ''
+                    };
+                    api('/api/ai/intake-feedback', {
+                        method: 'POST',
+                        body: {
+                            spoken_text: aiSnap.spoken_text || '',
+                            ai_draft: aiSnap.draft || {},
+                            final_data: finalData
+                        }
+                    }).then(fbRes => {
+                        if (fbRes && fbRes.learned_count > 0) {
+                            showToast(`🧠 AI đã học thêm ${fbRes.learned_count} chỉnh sửa của bác sĩ cho lần sau!`, 'info');
+                            refreshVoiceMemoryBadge();
+                        }
+                    }).catch(() => {});
+                }
             }
             closePatientModal();
             if (isEdit && state.currentPatient) {
@@ -4076,6 +4114,357 @@ function startVoiceRecognition(targetInputId, micBtnId, autoSubmit = false) {
     }
 }
 
+let _aiMediaRecorder = null;
+let _aiAudioChunks = [];
+let _aiAudioStream = null;
+let _aiRecTimerId = null;
+let _aiRecSeconds = 0;
+
+function stopSmartAudioRecordingIfActive() {
+    if (_aiRecTimerId) {
+        clearInterval(_aiRecTimerId);
+        _aiRecTimerId = null;
+    }
+    if (_aiMediaRecorder && _aiMediaRecorder.state !== 'inactive') {
+        try { _aiMediaRecorder.onstop = null; _aiMediaRecorder.stop(); } catch (_) {}
+    }
+    if (_aiAudioStream) {
+        try { _aiAudioStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+        _aiAudioStream = null;
+    }
+    _aiMediaRecorder = null;
+    _aiAudioChunks = [];
+    const bar = document.getElementById('ai-audio-rec-bar');
+    if (bar) bar.classList.add('hidden');
+    const micBtn = document.getElementById('ai-intake-mic-btn');
+    if (micBtn) micBtn.classList.remove('text-rose-600', 'bg-rose-100', 'animate-pulse');
+}
+
+function applyAiIntakeData(d, spokenText = '', source = 'text') {
+    if (!d) return;
+    if (d.name) {
+        const el = document.getElementById('pm-name');
+        if (el) {
+            el.value = d.name;
+            scheduleDuplicateNameCheck();
+        }
+    }
+    if (d.phone) {
+        const el = document.getElementById('pm-phone');
+        if (el) el.value = d.phone;
+    }
+    if (d.yob) {
+        const el = document.getElementById('pm-yob');
+        if (el) {
+            el.value = d.yob;
+            if (typeof syncAgeFromYob === 'function') syncAgeFromYob();
+        }
+    } else if (d.age) {
+        const el = document.getElementById('pm-age');
+        if (el) {
+            el.value = d.age;
+            if (typeof syncYobFromAge === 'function') syncYobFromAge();
+        }
+    }
+    if (d.address) {
+        const el = document.getElementById('pm-address');
+        if (el) el.value = d.address;
+    }
+    if (d.branch) {
+        const branchSelect = document.getElementById('pm-branch');
+        if (branchSelect) branchSelect.value = d.branch;
+    }
+    if (d.notes) {
+        const el = document.getElementById('pm-notes');
+        if (el) el.value = d.notes;
+    }
+
+    const hasTreatment = Boolean(d.procedure || (d.cost && d.cost > 0) || d.tooth);
+    if (hasTreatment) {
+        const chk = document.getElementById('pm-enable-treatment');
+        if (chk) {
+            chk.checked = true;
+            if (typeof toggleFirstTreatmentFields === 'function') toggleFirstTreatmentFields();
+        }
+        if (d.category) {
+            const el = document.getElementById('pm-t-cat');
+            if (el) el.value = d.category;
+        }
+        if (d.procedure) {
+            const el = document.getElementById('pm-t-proc');
+            if (el) el.value = d.procedure;
+        }
+        if (d.tooth) {
+            const el = document.getElementById('pm-t-tooth');
+            if (el) el.value = d.tooth;
+        }
+        if (d.cost !== undefined && d.cost !== null) {
+            const el = document.getElementById('pm-t-cost');
+            if (el) el.value = Math.round(d.cost / 1000);
+        }
+        if (d.paid !== undefined && d.paid !== null) {
+            const el = document.getElementById('pm-t-paid');
+            if (el) el.value = Math.round(d.paid / 1000);
+        }
+        if (d.method) {
+            const el = document.getElementById('pm-t-method');
+            if (el) el.value = d.method;
+        }
+        if (d.next_date) {
+            const el = document.getElementById('pm-t-next');
+            if (el) el.value = d.next_date;
+        }
+    }
+
+    // Lưu bản nháp AI vừa điền để tự động học nếu bác sĩ sửa lại trước khi bấm Lưu
+    window._lastAiIntakeDraft = {
+        spoken_text: spokenText || (document.getElementById('ai-intake-input')?.value || '').trim(),
+        draft: {
+            name: d.name || '',
+            phone: d.phone || '',
+            yob: d.yob || null,
+            address: d.address || '',
+            notes: d.notes || '',
+            category: d.category || '',
+            procedure: d.procedure || '',
+            tooth: d.tooth || '',
+            cost: d.cost || 0,
+            paid: d.paid || 0,
+            method: d.method || '',
+            next_date: d.next_date || ''
+        }
+    };
+
+    ['pm-name', 'pm-phone', 'pm-address', 'pm-t-proc', 'pm-t-cost', 'pm-t-paid'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el && el.value) {
+            el.classList.add('ring-2', 'ring-emerald-400', 'bg-emerald-50');
+            setTimeout(() => el.classList.remove('ring-2', 'ring-emerald-400', 'bg-emerald-50'), 2500);
+        }
+    });
+
+    const tag = source === 'gemini_audio' ? '🎙️ Gemini Audio' : '⚡ AI';
+    showToast(`${tag} đã điền xong! Nếu có chỗ nào chưa đúng, bác sĩ sửa rồi bấm Lưu để AI tự học nhé.`, 'success');
+}
+
+async function toggleSmartAudioIntake() {
+    // Nếu đang ghi âm -> dừng và gửi file audio lên Gemini nghe trực tiếp
+    if (_aiMediaRecorder && _aiMediaRecorder.state === 'recording') {
+        _aiMediaRecorder.stop();
+        return;
+    }
+
+    // Kiểm tra trình duyệt có hỗ trợ MediaRecorder không; nếu không thì dùng Web Speech dự phòng
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia || typeof MediaRecorder === 'undefined') {
+        startVoiceRecognition('ai-intake-input', 'ai-intake-mic-btn', true);
+        return;
+    }
+
+    try {
+        _aiAudioStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+            ? 'audio/webm;codecs=opus'
+            : (MediaRecorder.isTypeSupported('audio/webm') ? 'audio/webm' : 'audio/mp4');
+
+        _aiAudioChunks = [];
+        _aiMediaRecorder = new MediaRecorder(_aiAudioStream, { mimeType: preferredMime });
+        _aiMediaRecorder.ondataavailable = (ev) => {
+            if (ev.data && ev.data.size > 0) _aiAudioChunks.push(ev.data);
+        };
+
+        _aiMediaRecorder.onstop = async () => {
+            if (_aiRecTimerId) { clearInterval(_aiRecTimerId); _aiRecTimerId = null; }
+            if (_aiAudioStream) {
+                _aiAudioStream.getTracks().forEach(t => t.stop());
+                _aiAudioStream = null;
+            }
+            const bar = document.getElementById('ai-audio-rec-bar');
+            if (bar) bar.classList.add('hidden');
+            const micBtn = document.getElementById('ai-intake-mic-btn');
+            if (micBtn) micBtn.classList.remove('text-rose-600', 'bg-rose-100', 'animate-pulse');
+
+            const blob = new Blob(_aiAudioChunks, { type: preferredMime });
+            _aiAudioChunks = [];
+            _aiMediaRecorder = null;
+
+            if (blob.size < 500) {
+                showToast('Đoạn ghi âm quá ngắn, vui lòng thử lại', 'warning');
+                return;
+            }
+
+            const statusEl = document.getElementById('ai-intake-status');
+            const statusText = document.getElementById('ai-intake-status-text');
+            const btn = document.getElementById('ai-intake-btn');
+            if (statusEl) statusEl.classList.remove('hidden');
+            if (statusText) statusText.textContent = 'Gemini Audio đang nghe trực tiếp giọng nói bác sĩ & đối chiếu trí nhớ phòng khám...';
+            if (btn) {
+                btn.disabled = true;
+                btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>Đang nghe...</span>';
+            }
+
+            try {
+                const headers = { 'Content-Type': preferredMime.split(';')[0] };
+                if (state.token) headers['Authorization'] = `Bearer ${state.token}`;
+                const resp = await fetch('/api/ai/parse-intake-audio', {
+                    method: 'POST',
+                    headers,
+                    body: blob
+                });
+                const res = await resp.json();
+                if (res && res.ok && res.data) {
+                    const inputEl = document.getElementById('ai-intake-input');
+                    if (inputEl && res.transcript) inputEl.value = res.transcript;
+                    applyAiIntakeData(res.data, res.transcript || '', 'gemini_audio');
+                } else if (res && res.fallback_web_speech) {
+                    showToast('Chưa kết nối được Gemini Audio — chuyển sang chế độ Micro trình duyệt', 'warning');
+                    startVoiceRecognition('ai-intake-input', 'ai-intake-mic-btn', true);
+                } else {
+                    showToast((res && res.error) || 'Không nghe rõ đoạn ghi âm, bác sĩ thử nói lại nhé', 'warning');
+                }
+            } catch (err) {
+                showToast('Lỗi gửi âm thanh: ' + err.message, 'error');
+            } finally {
+                if (statusEl) statusEl.classList.add('hidden');
+                if (btn) {
+                    btn.disabled = false;
+                    btn.innerHTML = '<i class="fa-solid fa-bolt"></i><span>Điền Tự Động</span>';
+                }
+            }
+        };
+
+        _aiMediaRecorder.start();
+        _aiRecSeconds = 0;
+        const timerEl = document.getElementById('ai-audio-rec-timer');
+        if (timerEl) timerEl.textContent = '0:00';
+        const bar = document.getElementById('ai-audio-rec-bar');
+        if (bar) bar.classList.remove('hidden');
+        const micBtn = document.getElementById('ai-intake-mic-btn');
+        if (micBtn) micBtn.classList.add('text-rose-600', 'bg-rose-100', 'animate-pulse');
+
+        _aiRecTimerId = setInterval(() => {
+            _aiRecSeconds += 1;
+            const mm = Math.floor(_aiRecSeconds / 60);
+            const ss = String(_aiRecSeconds % 60).padStart(2, '0');
+            if (timerEl) timerEl.textContent = `${mm}:${ss}`;
+            if (_aiRecSeconds >= 45 && _aiMediaRecorder && _aiMediaRecorder.state === 'recording') {
+                _aiMediaRecorder.stop();
+            }
+        }, 1000);
+    } catch (e) {
+        stopSmartAudioRecordingIfActive();
+        showToast('Không truy cập được Micro (kiểm tra quyền Micro của trình duyệt)', 'error');
+    }
+}
+
+async function refreshVoiceMemoryBadge() {
+    try {
+        const res = await api('/api/ai/voice-memory');
+        const badge = document.getElementById('ai-memory-count-badge');
+        if (badge && res && res.corrections) {
+            const cnt = res.corrections.length;
+            if (cnt > 0) {
+                badge.textContent = cnt;
+                badge.classList.remove('hidden');
+            } else {
+                badge.classList.add('hidden');
+            }
+        }
+    } catch (_) {}
+}
+
+async function openVoiceMemoryModal() {
+    const modal = document.getElementById('voice-memory-modal');
+    if (modal) modal.classList.remove('hidden');
+    await loadVoiceMemoryList();
+}
+
+function closeVoiceMemoryModal() {
+    const modal = document.getElementById('voice-memory-modal');
+    if (modal) modal.classList.add('hidden');
+}
+
+async function loadVoiceMemoryList() {
+    const list = document.getElementById('voice-memory-list');
+    const sub = document.getElementById('voice-memory-subtitle');
+    if (!list) return;
+    list.innerHTML = '<p class="text-xs text-slate-400 text-center py-6"><i class="fa-solid fa-spinner fa-spin mr-1"></i>Đang tải trí nhớ AI...</p>';
+    try {
+        const res = await api('/api/ai/voice-memory');
+        const items = (res && res.corrections) ? res.corrections : [];
+        const exCount = (res && res.examples_count) || 0;
+        if (sub) sub.textContent = `Đã học ${items.length} quy tắc phát âm • ${exCount} mẫu bệnh án thực tế của BS. Thắng`;
+
+        const fieldLabels = {
+            general: 'Chung',
+            procedure: 'Thủ thuật',
+            address: 'Địa chỉ',
+            name: 'Họ tên',
+            tooth: 'Răng',
+            category: 'Nhóm DV',
+            notes: 'Ghi chú'
+        };
+
+        if (items.length === 0) {
+            list.innerHTML = `
+                <div class="text-center py-8 px-4 bg-slate-50 rounded-2xl border border-dashed border-slate-200">
+                    <i class="fa-solid fa-brain text-2xl text-indigo-300 mb-2"></i>
+                    <p class="text-xs font-bold text-slate-600">AI chưa ghi nhận lỗi phát âm nào</p>
+                    <p class="text-[11px] text-slate-400 mt-1">Mỗi khi bác sĩ bấm Mic điền tự động rồi sửa lại ô bị sai trước khi bấm Lưu, AI sẽ tự động học và hiện tại đây!</p>
+                </div>`;
+            return;
+        }
+
+        list.innerHTML = items.map(it => `
+            <div class="flex items-center justify-between gap-2 p-2.5 bg-slate-50 hover:bg-indigo-50/40 border border-slate-200 rounded-xl text-xs">
+                <div class="min-w-0 flex-1 flex items-center gap-2 flex-wrap">
+                    <span class="px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-700 font-bold text-[10px]">${fieldLabels[it.field] || it.field}</span>
+                    <span class="line-through text-rose-500 font-medium">${escapeHtml(it.wrong_text)}</span>
+                    <i class="fa-solid fa-arrow-right text-slate-400 text-[10px]"></i>
+                    <span class="font-extrabold text-emerald-700">${escapeHtml(it.correct_text)}</span>
+                    <span class="text-[10px] text-slate-400">(${it.hit_count} lần)</span>
+                </div>
+                <button type="button" onclick="deleteVoiceMemoryRule(${it.id})" title="Xóa quy tắc này"
+                        class="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition">
+                    <i class="fa-solid fa-trash-can text-xs"></i>
+                </button>
+            </div>
+        `).join('');
+    } catch (e) {
+        list.innerHTML = `<p class="text-xs text-rose-500 text-center py-4">${escapeHtml(e.message)}</p>`;
+    }
+}
+
+async function addVoiceMemoryRule() {
+    const field = document.getElementById('vm-field')?.value || 'general';
+    const wrong = (document.getElementById('vm-wrong')?.value || '').trim();
+    const correct = (document.getElementById('vm-correct')?.value || '').trim();
+    if (!wrong || !correct) {
+        showToast('Vui lòng nhập cả từ nghe nhầm/nói tắt và từ chuẩn', 'warning');
+        return;
+    }
+    try {
+        await api('/api/ai/voice-memory', { method: 'POST', body: { field, wrong_text: wrong, correct_text: correct } });
+        document.getElementById('vm-wrong').value = '';
+        document.getElementById('vm-correct').value = '';
+        showToast('🧠 Đã dạy AI quy tắc mới thành công!', 'success');
+        await loadVoiceMemoryList();
+        refreshVoiceMemoryBadge();
+    } catch (e) {
+        showToast(e.message, 'error');
+    }
+}
+
+async function deleteVoiceMemoryRule(cid) {
+    try {
+        await api(`/api/ai/voice-memory/${cid}`, { method: 'DELETE' });
+        await loadVoiceMemoryList();
+        refreshVoiceMemoryBadge();
+        showToast('Đã xóa quy tắc khỏi trí nhớ AI', 'info');
+    } catch (e) {
+        showToast(e.message, 'error');
+    }
+}
+
 async function triggerAiIntakeParse() {
     const input = document.getElementById('ai-intake-input');
     const text = input ? input.value.trim() : '';
@@ -4085,8 +4474,10 @@ async function triggerAiIntakeParse() {
     }
 
     const statusEl = document.getElementById('ai-intake-status');
+    const statusText = document.getElementById('ai-intake-status-text');
     const btn = document.getElementById('ai-intake-btn');
     if (statusEl) statusEl.classList.remove('hidden');
+    if (statusText) statusText.textContent = 'AI đang phân tích câu nói theo từ điển riêng của phòng khám...';
     if (btn) {
         btn.disabled = true;
         btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>Đang xử lý</span>';
@@ -4098,92 +4489,7 @@ async function triggerAiIntakeParse() {
             body: { text: text }
         });
         if (res && res.data) {
-            const d = res.data;
-            if (d.name) {
-                const el = document.getElementById('pm-name');
-                if (el) {
-                    el.value = d.name;
-                    scheduleDuplicateNameCheck();
-                }
-            }
-            if (d.phone) {
-                const el = document.getElementById('pm-phone');
-                if (el) el.value = d.phone;
-            }
-            if (d.yob) {
-                const el = document.getElementById('pm-yob');
-                if (el) {
-                    el.value = d.yob;
-                    if (typeof syncAgeFromYob === 'function') syncAgeFromYob();
-                }
-            } else if (d.age) {
-                const el = document.getElementById('pm-age');
-                if (el) {
-                    el.value = d.age;
-                    if (typeof syncYobFromAge === 'function') syncYobFromAge();
-                }
-            }
-            if (d.address) {
-                const el = document.getElementById('pm-address');
-                if (el) el.value = d.address;
-            }
-            if (d.branch) {
-                const branchSelect = document.getElementById('pm-branch');
-                if (branchSelect) branchSelect.value = d.branch;
-            }
-            if (d.notes) {
-                const el = document.getElementById('pm-notes');
-                if (el) el.value = d.notes;
-            }
-
-            // Tự động bật và điền thông tin đợt điều trị đầu tiên nếu có thủ thuật hoặc chi phí
-            const hasTreatment = Boolean(d.procedure || (d.cost && d.cost > 0) || d.tooth);
-            if (hasTreatment) {
-                const chk = document.getElementById('pm-enable-treatment');
-                if (chk) {
-                    chk.checked = true;
-                    if (typeof toggleFirstTreatmentFields === 'function') toggleFirstTreatmentFields();
-                }
-                if (d.category) {
-                    const el = document.getElementById('pm-t-cat');
-                    if (el) el.value = d.category;
-                }
-                if (d.procedure) {
-                    const el = document.getElementById('pm-t-proc');
-                    if (el) el.value = d.procedure;
-                }
-                if (d.tooth) {
-                    const el = document.getElementById('pm-t-tooth');
-                    if (el) el.value = d.tooth;
-                }
-                if (d.cost !== undefined && d.cost !== null) {
-                    const el = document.getElementById('pm-t-cost');
-                    if (el) el.value = Math.round(d.cost / 1000);
-                }
-                if (d.paid !== undefined && d.paid !== null) {
-                    const el = document.getElementById('pm-t-paid');
-                    if (el) el.value = Math.round(d.paid / 1000);
-                }
-                if (d.method) {
-                    const el = document.getElementById('pm-t-method');
-                    if (el) el.value = d.method;
-                }
-                if (d.next_date) {
-                    const el = document.getElementById('pm-t-next');
-                    if (el) el.value = d.next_date;
-                }
-            }
-
-            // Highlight filled fields with brief emerald glow
-            ['pm-name', 'pm-phone', 'pm-address', 'pm-t-proc', 'pm-t-cost', 'pm-t-paid'].forEach(id => {
-                const el = document.getElementById(id);
-                if (el && el.value) {
-                    el.classList.add('ring-2', 'ring-emerald-400', 'bg-emerald-50');
-                    setTimeout(() => el.classList.remove('ring-2', 'ring-emerald-400', 'bg-emerald-50'), 2500);
-                }
-            });
-
-            showToast('⚡ AI đã tự động điền đầy đủ thông tin vào hồ sơ!', 'success');
+            applyAiIntakeData(res.data, text, 'text');
         }
     } catch (e) {
         showToast(e.message || 'Lỗi khi AI phân tích câu nói', 'error');

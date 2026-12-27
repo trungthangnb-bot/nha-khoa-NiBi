@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field
 from . import db as dbm
 from .db import APPT_KINDS, APPT_STATUSES, BRANCHES, CATEGORIES, METHODS, SUPPLY_CATEGORIES, SUPPLY_UNITS, db, patient_search_text, run_atomic_batch
 from .excel_exporter import generate_nibi_excel_workbook
-from .ai_assistant import parse_intake_with_ai, answer_clinic_query, parse_supply_with_ai
+from .ai_assistant import parse_intake_with_ai, parse_intake_audio_with_ai, record_intake_feedback, answer_clinic_query, parse_supply_with_ai, _ensure_voice_tables
 from .backup import BACKUP_DIR, check_and_run_weekly_backup, create_full_backup, get_backup_info, get_latest_backup_path, restore_full_backup, start_backup_scheduler
 from .security import Limiter, hash_secret, new_token, token_digest, verify_secret
 from .textutil import clean, strip_accents
@@ -1805,6 +1805,89 @@ def api_ai_parse_intake(data: AiIntakeIn, user=Depends(current_user)):
     """Bóc tách văn bản tự nhiên / giọng nói để tự động điền hồ sơ bệnh nhân."""
     parsed = parse_intake_with_ai(data.text)
     return {"ok": True, "data": parsed}
+
+
+@app.post("/api/ai/parse-intake-audio")
+async def api_ai_parse_intake_audio(request: Request, user=Depends(current_user)):
+    """Nghe trực tiếp file ghi âm qua Gemini Multimodal Audio + từ điển phát âm tự học."""
+    audio_bytes = await request.body()
+    if len(audio_bytes) > 8 * 1024 * 1024:
+        raise HTTPException(413, "Đoạn ghi âm quá dài (tối đa 8MB)")
+    mime = (request.headers.get("content-type") or "audio/webm").split(";")[0].strip()
+    if not mime.startswith("audio/"):
+        mime = "audio/webm"
+    result = await asyncio.to_thread(parse_intake_audio_with_ai, audio_bytes, mime)
+    return result
+
+
+class IntakeFeedbackIn(BaseModel):
+    spoken_text: str = ""
+    ai_draft: dict = Field(default_factory=dict)
+    final_data: dict = Field(default_factory=dict)
+
+
+@app.post("/api/ai/intake-feedback")
+def api_ai_intake_feedback(data: IntakeFeedbackIn, user=Depends(current_user)):
+    """Lưu tự động các chỉnh sửa của bác sĩ sau khi AI điền để AI học cho lần sau."""
+    res = record_intake_feedback(data.spoken_text, data.ai_draft, data.final_data)
+    return {"ok": True, **res}
+
+
+class VoiceCorrectionIn(BaseModel):
+    field: str = "general"
+    wrong_text: str = Field(min_length=1, max_length=120)
+    correct_text: str = Field(min_length=1, max_length=120)
+
+
+@app.get("/api/ai/voice-memory")
+def api_ai_voice_memory(user=Depends(current_user)):
+    """Xem danh sách các từ/lỗi phát âm mà AI đã học được từ bác sĩ."""
+    with db() as conn:
+        _ensure_voice_tables(conn)
+        corrs = [
+            dict(r) for r in conn.execute(
+                "SELECT id, field, wrong_text, correct_text, hit_count, updated_at "
+                "FROM ai_voice_corrections ORDER BY hit_count DESC, updated_at DESC LIMIT 60"
+            ).fetchall()
+        ]
+        ex_count = conn.execute("SELECT COUNT(*) FROM ai_voice_examples").fetchone()[0]
+    return {"ok": True, "corrections": corrs, "examples_count": ex_count}
+
+
+@app.post("/api/ai/voice-memory")
+def api_ai_add_voice_memory(data: VoiceCorrectionIn, user=Depends(current_user)):
+    """Cho phép bác sĩ chủ động dạy thêm 1 cặp từ phát âm/viết tắt cho AI."""
+    field = data.field if data.field in ("general", "address", "procedure", "name", "category", "tooth", "notes") else "general"
+    wrong = clean(data.wrong_text).lower()
+    correct = clean(data.correct_text)
+    if not wrong or not correct:
+        raise HTTPException(422, "Vui lòng nhập đầy đủ từ nghe nhầm và từ đúng")
+    with db() as conn:
+        _ensure_voice_tables(conn)
+        existing = conn.execute(
+            "SELECT id FROM ai_voice_corrections WHERE field=? AND wrong_text=?",
+            (field, wrong),
+        ).fetchone()
+        if existing:
+            conn.execute(
+                "UPDATE ai_voice_corrections SET correct_text=?, hit_count=hit_count+1, "
+                "updated_at=datetime('now','localtime') WHERE id=?",
+                (correct, existing["id"]),
+            )
+        else:
+            conn.execute(
+                "INSERT INTO ai_voice_corrections(field, wrong_text, correct_text, hit_count) VALUES(?,?,?,1)",
+                (field, wrong, correct),
+            )
+    return {"ok": True}
+
+
+@app.delete("/api/ai/voice-memory/{cid}")
+def api_ai_delete_voice_memory(cid: int, user=Depends(current_user)):
+    with db() as conn:
+        _ensure_voice_tables(conn)
+        conn.execute("DELETE FROM ai_voice_corrections WHERE id=?", (cid,))
+    return {"ok": True}
 
 
 @app.post("/api/ai/chat")

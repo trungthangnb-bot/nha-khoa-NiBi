@@ -4,6 +4,7 @@ Mô-đun Trợ Lý Trí Tuệ Nhân Tạo (AI Assistant)
 - Bóc tách văn bản tự nhiên / giọng nói để tự động điền form tiếp đón bệnh nhân
 - Hỏi đáp thông minh về doanh thu, công nợ, lịch hẹn với Google Gemini & Live SQLite
 """
+import base64
 import os
 import re
 import json
@@ -38,21 +39,35 @@ def get_gemini_api_key() -> str:
         pass
     return ""
 
-def call_gemini_api(prompt: str, system_instruction: str = "", api_key: str = "", json_mode: bool = False) -> str:
+def call_gemini_api(prompt: str, system_instruction: str = "", api_key: str = "", json_mode: bool = False,
+                    audio_bytes: bytes = None, audio_mime: str = "audio/webm") -> str:
     if not api_key:
         api_key = get_gemini_api_key()
     if not api_key:
         return ""
 
     candidate_models = ["gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-flash-latest"]
+    user_parts = []
+    if audio_bytes:
+        user_parts.append({
+            "inlineData": {
+                "mimeType": audio_mime or "audio/webm",
+                "data": base64.b64encode(audio_bytes).decode("ascii"),
+            }
+        })
+    if prompt:
+        user_parts.append({"text": prompt})
+    if not user_parts:
+        return ""
+
     for model_name in candidate_models:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
         payload = {
             "contents": [
-                {"role": "user", "parts": [{"text": prompt}]}
+                {"role": "user", "parts": user_parts}
             ],
             "generationConfig": {
-                "temperature": 0.3,
+                "temperature": 0.2,
                 "maxOutputTokens": 1024
             }
         }
@@ -66,14 +81,15 @@ def call_gemini_api(prompt: str, system_instruction: str = "", api_key: str = ""
         data_bytes = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(url, data=data_bytes, headers={"Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=12) as resp:
+            timeout_sec = 22 if audio_bytes else 12
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
                 res_json = json.loads(resp.read().decode("utf-8"))
                 candidates = res_json.get("candidates", [])
                 if candidates:
                     parts = candidates[0].get("content", {}).get("parts", [])
                     if parts:
                         return parts[0].get("text", "")
-        except Exception as e:
+        except Exception:
             continue
     return ""
 
@@ -218,34 +234,260 @@ def parse_intake_fallback(text: str) -> dict:
 
     return res
 
+def _ensure_voice_tables(conn):
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS ai_voice_corrections("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, field TEXT NOT NULL, wrong_text TEXT NOT NULL, "
+            "correct_text TEXT NOT NULL, hit_count INTEGER NOT NULL DEFAULT 1, "
+            "updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')), UNIQUE(field, wrong_text))"
+        )
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS ai_voice_examples("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT, spoken_text TEXT NOT NULL, "
+            "ai_json TEXT NOT NULL DEFAULT '{}', final_json TEXT NOT NULL DEFAULT '{}', "
+            "created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')))"
+        )
+    except Exception:
+        pass
+
+
+def build_intake_learning_context() -> str:
+    """Tổng hợp từ điển phát âm đã học, ví dụ bác sĩ đã sửa và từ vựng thực tế của phòng khám."""
+    lines = []
+    try:
+        with db() as conn:
+            _ensure_voice_tables(conn)
+            corrs = conn.execute(
+                "SELECT field, wrong_text, correct_text, hit_count FROM ai_voice_corrections "
+                "ORDER BY hit_count DESC, updated_at DESC LIMIT 30"
+            ).fetchall()
+            if corrs:
+                lines.append("QUY TẮC SỬA LỖI PHÁT ÂM ĐÃ HỌC TỪ BS. THẮNG (ƯU TIÊN TUYỆT ĐỐI):")
+                for r in corrs:
+                    lines.append(f"- [{r['field']}] nghe nhầm \"{r['wrong_text']}\" => PHẢI sửa thành \"{r['correct_text']}\"")
+
+            exs = conn.execute(
+                "SELECT spoken_text, final_json FROM ai_voice_examples ORDER BY id DESC LIMIT 8"
+            ).fetchall()
+            if exs:
+                lines.append("\nVÍ DỤ CÁCH BS. THẮNG GHI BỆNH ÁN CHUẨN (HỌC THEO PHONG CÁCH NÀY):")
+                for ex in exs:
+                    sp = (ex["spoken_text"] or "").strip()
+                    if sp:
+                        lines.append(f"- Câu nói: \"{sp}\" => Kết quả chuẩn: {ex['final_json']}")
+
+            addrs = [
+                r[0] for r in conn.execute(
+                    "SELECT address FROM patients WHERE address != '' GROUP BY address ORDER BY COUNT(*) DESC LIMIT 18"
+                ).fetchall() if r[0]
+            ]
+            if addrs:
+                lines.append("\nĐỊA CHỈ / THÔN XÓM PHỔ BIẾN CỦA BỆNH NHÂN PHÒNG KHÁM: " + ", ".join(addrs))
+
+            procs = [
+                r[0] for r in conn.execute(
+                    "SELECT procedure FROM treatments WHERE procedure != '' GROUP BY procedure ORDER BY COUNT(*) DESC LIMIT 20"
+                ).fetchall() if r[0]
+            ]
+            if procs:
+                lines.append("THỦ THUẬT NHA KHOA PHÒNG KHÁM HAY LÀM: " + ", ".join(procs))
+    except Exception:
+        pass
+    return "\n".join(lines)
+
+
+def apply_learned_corrections(data: dict) -> dict:
+    """Áp dụng trực tiếp từ điển sửa lỗi phát âm đã học (chạy được cả khi online và offline)."""
+    if not isinstance(data, dict):
+        return data
+    try:
+        with db() as conn:
+            _ensure_voice_tables(conn)
+            corrs = conn.execute(
+                "SELECT field, wrong_text, correct_text FROM ai_voice_corrections "
+                "ORDER BY LENGTH(wrong_text) DESC, hit_count DESC LIMIT 60"
+            ).fetchall()
+    except Exception:
+        return data
+
+    if not corrs:
+        return data
+
+    for r in corrs:
+        field = r["field"]
+        wrong = (r["wrong_text"] or "").strip()
+        correct = (r["correct_text"] or "").strip()
+        if not wrong or not correct:
+            continue
+        target_fields = ["address", "procedure", "name", "category", "tooth", "notes"] if field == "general" else [field]
+        for f in target_fields:
+            val = data.get(f)
+            if not isinstance(val, str) or not val.strip():
+                continue
+            if val.strip().lower() == wrong.lower() or strip_accents(val.strip()) == strip_accents(wrong):
+                data[f] = correct
+            elif len(wrong) >= 3:
+                pattern = re.compile(re.escape(wrong), re.IGNORECASE)
+                if pattern.search(val):
+                    data[f] = pattern.sub(correct, val)
+    return data
+
+
+def record_intake_feedback(spoken_text: str, ai_draft: dict, final_data: dict) -> dict:
+    """So sánh bản AI điền và bản BS. Thắng chốt cuối cùng để tự động học lỗi phát âm."""
+    ai_draft = ai_draft or {}
+    final_data = final_data or {}
+    spoken_text = (spoken_text or "").strip()
+
+    learned = []
+    text_fields = ("address", "procedure", "category", "tooth", "name", "notes")
+    any_diff = False
+
+    with db() as conn:
+        _ensure_voice_tables(conn)
+        for field in text_fields:
+            old_v = str(ai_draft.get(field) or "").strip()
+            new_v = str(final_data.get(field) or "").strip()
+            if old_v != new_v:
+                any_diff = True
+            if old_v and new_v and old_v.lower() != new_v.lower() and len(old_v) >= 2 and len(new_v) >= 2:
+                if field == "name":
+                    w_old = set(strip_accents(old_v).split())
+                    w_new = set(strip_accents(new_v).split())
+                    if not (w_old & w_new):
+                        continue
+                wrong_key = old_v.lower()
+                existing = conn.execute(
+                    "SELECT id, hit_count FROM ai_voice_corrections WHERE field=? AND wrong_text=?",
+                    (field, wrong_key),
+                ).fetchone()
+                if existing:
+                    conn.execute(
+                        "UPDATE ai_voice_corrections SET correct_text=?, hit_count=hit_count+1, "
+                        "updated_at=datetime('now','localtime') WHERE id=?",
+                        (new_v, existing["id"]),
+                    )
+                else:
+                    conn.execute(
+                        "INSERT INTO ai_voice_corrections(field, wrong_text, correct_text, hit_count) VALUES(?,?,?,1)",
+                        (field, wrong_key, new_v),
+                    )
+                learned.append({"field": field, "wrong": old_v, "correct": new_v})
+
+        for num_f in ("yob", "cost", "paid", "phone", "next_date"):
+            if str(ai_draft.get(num_f) or "") != str(final_data.get(num_f) or ""):
+                any_diff = True
+
+        if spoken_text and any_diff:
+            compact_final = {
+                k: final_data.get(k)
+                for k in ("name", "phone", "yob", "address", "category", "procedure", "tooth", "cost", "paid", "method", "next_date")
+                if final_data.get(k) not in (None, "", 0)
+            }
+            conn.execute(
+                "INSERT INTO ai_voice_examples(spoken_text, ai_json, final_json) VALUES(?,?,?)",
+                (
+                    spoken_text[:400],
+                    json.dumps(ai_draft, ensure_ascii=False)[:1000],
+                    json.dumps(compact_final, ensure_ascii=False)[:1000],
+                ),
+            )
+            conn.execute(
+                "DELETE FROM ai_voice_examples WHERE id NOT IN "
+                "(SELECT id FROM ai_voice_examples ORDER BY id DESC LIMIT 50)"
+            )
+
+    return {"learned_count": len(learned), "corrections": learned, "saved_example": bool(spoken_text and any_diff)}
+
+
+def _build_intake_system_prompt(for_audio: bool = False) -> str:
+    today_iso = dt.date.today().isoformat()
+    learned_ctx = build_intake_learning_context()
+    extra_audio = (
+        '  "transcript": "Chép lại nguyên văn chính xác câu tiếng Việt bác sĩ vừa nói (đã sửa đúng thuật ngữ nha khoa & địa danh)",\n'
+        if for_audio
+        else ""
+    )
+    prompt = f"""Bạn là trợ lý AI chuyên khoa Nha Khoa của phòng khám Nha Khoa NiBi (BS. Thắng - Ninh Vân).
+Hôm nay là ngày {today_iso}.
+Nhiệm vụ: {"Nghe trực tiếp đoạn ghi âm giọng nói của bác sĩ/lễ tân" if for_audio else "Đọc câu mô tả tự nhiên của bác sĩ/lễ tân"} và bóc tách thành JSON chính xác để điền hồ sơ bệnh nhân mới.
+
+Trả về JSON thuần túy (KHÔNG kèm giải thích) gồm các trường:
+{{
+{extra_audio}  "name": "Họ và tên bệnh nhân (viết hoa chữ cái đầu)",
+  "phone": "Số điện thoại nếu có (chuỗi 10 số, viết liền không dấu cách)",
+  "yob": Năm sinh (số nguyên 4 chữ số hoặc null; nếu nói tuổi thì tự tính {dt.date.today().year} - tuổi),
+  "age": Tuổi (số nguyên hoặc null),
+  "address": "Địa chỉ / thôn xóm (ưu tiên khớp đúng tên địa danh phòng khám hay gặp)",
+  "branch": "Ninh Vân",
+  "category": "Một trong: Tổng quát, Nhổ răng, Điều trị tủy, Răng giả, Chỉnh nha, Implant",
+  "procedure": "Nội dung thủ thuật nha khoa chuẩn xác, ngắn gọn",
+  "tooth": "Vị trí răng chuẩn FDI nếu có (ví dụ: R48, R16, R21-22)",
+  "cost": Tổng chi phí bằng VNĐ (số nguyên, VD: 500k -> 500000, 1 triệu 2 -> 1200000),
+  "paid": Số tiền đã trả bằng VNĐ (số nguyên; nếu nói 'trả đủ'/'đã thanh toán hết' thì bằng cost; không nói gì thì 0),
+  "method": "Tiền mặt hoặc Chuyển khoản (mặc định Tiền mặt)",
+  "next_date": "Ngày hẹn tái khám YYYY-MM-DD tính từ hôm nay {today_iso} nếu có, không có thì rỗng",
+  "notes": "Ghi chú thêm nếu có"
+}}
+"""
+    if learned_ctx:
+        prompt += "\n" + learned_ctx + "\n"
+    return prompt
+
+
+def parse_intake_audio_with_ai(audio_bytes: bytes, mime_type: str = "audio/webm", api_key: str = "") -> dict:
+    """Gửi trực tiếp file audio gốc lên Gemini Multimodal để nhận diện giọng nói nha khoa chính xác nhất."""
+    key = api_key or get_gemini_api_key()
+    if not key:
+        return {"fallback_web_speech": True, "error": "Chưa cấu hình Gemini API Key"}
+    if not audio_bytes or len(audio_bytes) < 500:
+        return {"error": "Đoạn ghi âm quá ngắn, vui lòng nói rõ hơn"}
+
+    sys_prompt = _build_intake_system_prompt(for_audio=True)
+    response_text = call_gemini_api(
+        "Hãy nghe đoạn ghi âm đính kèm, phiên âm chính xác tiếng Việt chuyên khoa nha khoa và trích xuất JSON hồ sơ bệnh nhân.",
+        system_instruction=sys_prompt,
+        api_key=key,
+        json_mode=True,
+        audio_bytes=audio_bytes,
+        audio_mime=mime_type,
+    )
+    if not response_text:
+        return {"fallback_web_speech": True, "error": "Gemini không phản hồi audio"}
+
+    try:
+        clean_json = response_text.strip()
+        if clean_json.startswith("```json"):
+            clean_json = clean_json[7:]
+        if clean_json.startswith("```"):
+            clean_json = clean_json[3:]
+        if clean_json.endswith("```"):
+            clean_json = clean_json[:-3]
+        data = json.loads(clean_json.strip())
+        if isinstance(data, dict):
+            transcript = (data.get("transcript") or "").strip()
+            if transcript:
+                fb = parse_intake_fallback(transcript)
+                for k in ("next_date", "address", "phone"):
+                    if not data.get(k) and fb.get(k):
+                        data[k] = fb[k]
+            data = apply_learned_corrections(data)
+            return {"ok": True, "source": "gemini_audio", "transcript": transcript, "data": data}
+    except Exception as e:
+        print(f"JSON Parse Error from Gemini Audio: {e}")
+
+    return {"fallback_web_speech": True, "error": "Không phân tích được kết quả âm thanh"}
+
+
 def parse_intake_with_ai(text: str, api_key: str = "") -> dict:
-    """Uses Gemini API with JSON mode if key available, else falls back to smart parser."""
+    """Uses Gemini API with JSON mode + learned voice memory if key available, else smart fallback + learned rules."""
     key = api_key or get_gemini_api_key()
     if key:
-        sys_prompt = """Bạn là trợ lý AI thông minh của phòng khám Nha Khoa NiBi (BS. Thắng).
-Nhiệm vụ của bạn là đọc một câu mô tả tự nhiên của bác sĩ hoặc lễ tân và bóc tách thành đối tượng JSON chính xác để điền vào hồ sơ bệnh nhân mới.
-Trả về định dạng JSON thuần túy với các trường:
-{
-  "name": "Họ và tên bệnh nhân (viết hoa chữ cái đầu)",
-  "phone": "Số điện thoại nếu có (chuỗi)",
-  "yob": Năm sinh (số nguyên 4 chữ số hoặc null),
-  "age": Tuổi (số nguyên hoặc null),
-  "address": "Địa chỉ / quê quán (ví dụ: Xí Nghiệp, Xuân Vũ, Phú Lăng, Ninh Vân...)",
-  "branch": "Cơ sở: Ninh Vân",
-  "category": "Nhóm dịch vụ: Tổng quát, Nhổ răng, Điều trị tủy, Răng giả, Chỉnh nha, Implant",
-  "procedure": "Nội dung thủ thuật điều trị ngắn gọn",
-  "tooth": "Vị trí răng nếu có (ví dụ R48, R16)",
-  "cost": Tổng chi phí tính bằng VNĐ (số nguyên, ví dụ 800k = 800000),
-  "paid": Số tiền đã thanh toán bằng VNĐ (số nguyên, ví dụ 500k = 500000),
-  "method": "Hình thức: Tiền mặt hoặc Chuyển khoản (mặc định Tiền mặt)",
-  "next_date": "Ngày hẹn tái khám định dạng YYYY-MM-DD nếu có, không có thì để rỗng",
-  "notes": "Ghi chú điều trị nếu có"
-}
-"""
+        sys_prompt = _build_intake_system_prompt(for_audio=False)
         response_text = call_gemini_api(text, system_instruction=sys_prompt, api_key=key, json_mode=True)
         if response_text:
             try:
-                # Strip markdown code blocks if any
                 clean_json = response_text.strip()
                 if clean_json.startswith("```json"):
                     clean_json = clean_json[7:]
@@ -262,12 +504,11 @@ Trả về định dạng JSON thuần túy với các trường:
                         data["address"] = fb["address"]
                     if not data.get("phone") and fb.get("phone"):
                         data["phone"] = fb["phone"]
-                    return data
+                    return apply_learned_corrections(data)
             except Exception as e:
                 print(f"JSON Parse Error from Gemini: {e}")
 
-    # Fallback rule-based
-    return parse_intake_fallback(text)
+    return apply_learned_corrections(parse_intake_fallback(text))
 
 STOPWORDS = {
     'tra', 'cuu', 'tim', 'xem', 'cho', 'toi', 'hoi', 've', 'thong', 'tin', 'ho', 'so', 'lich', 'su',

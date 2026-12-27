@@ -1258,25 +1258,28 @@
 
                 <!-- AI SMART INTAKE ASSISTANT -->
                 <div id="ai-intake-banner" class="bg-gradient-to-r from-indigo-50 via-teal-50 to-emerald-50 border border-indigo-200/80 rounded-2xl p-3.5 shadow-sm">
-                    <div class="flex items-center justify-between mb-2">
+                    <div class="flex items-center justify-between gap-2 mb-2 flex-wrap">
                         <div class="flex items-center gap-2">
                             <span class="w-6 h-6 rounded-lg bg-indigo-600 text-white flex items-center justify-center text-xs shadow-sm">
                                 <i class="fa-solid fa-wand-magic-sparkles"></i>
                             </span>
-                            <span class="text-xs font-bold text-indigo-950 uppercase tracking-wide">Trợ Lý AI Nhập Liệu Tự Động (Gõ hoặc Nói)</span>
+                            <span class="text-xs font-bold text-indigo-950 uppercase tracking-wide">Trợ Lý AI Nhập Liệu (Ghi Âm Trực Tiếp & Tự Học)</span>
                         </div>
-                        <span class="text-[11px] font-medium text-indigo-600 bg-white/70 px-2 py-0.5 rounded-full border border-indigo-100 hidden sm:inline">
-                            ⚡ Bóc tách tự động tiếng Việt
-                        </span>
+                        <button type="button" onclick="openVoiceMemoryModal()" title="Xem & dạy AI cách phát âm / từ viết tắt của bác sĩ"
+                                class="text-[11px] font-bold text-indigo-700 hover:text-indigo-900 bg-white hover:bg-indigo-50 px-2.5 py-1 rounded-full border border-indigo-200 transition flex items-center gap-1 shadow-sm">
+                            <i class="fa-solid fa-brain text-indigo-600"></i>
+                            <span>Trí nhớ AI</span>
+                            <span id="ai-memory-count-badge" class="hidden px-1.5 py-0.2 rounded-full bg-indigo-600 text-white text-[10px]">0</span>
+                        </button>
                     </div>
                     <div class="flex gap-2 items-center">
                         <div class="relative flex-1">
                             <input type="text" id="ai-intake-input"
                                    onkeydown="if(event.key==='Enter'){event.preventDefault();triggerAiIntakeParse();}"
-                                   placeholder="VD: Chị Lan 1995 ở Ninh Vân, 0987654321 nhổ răng R48 hết 500k trả 200k tiền mặt, hẹn 7 ngày sau..."
+                                   placeholder="Bấm Micro ghi âm trực tiếp hoặc gõ: Chị Lan 1995 Ninh Vân nhổ R48 hết 500k trả 200k..."
                                    class="w-full pl-3 pr-10 py-2.5 bg-white border border-indigo-200 rounded-xl text-xs sm:text-sm text-slate-800 placeholder-slate-400 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 shadow-sm">
-                            <button type="button" id="ai-intake-mic-btn" onclick="startVoiceRecognition('ai-intake-input', 'ai-intake-mic-btn')" title="Nói qua Micro"
-                                    class="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-rose-500 p-1.5 text-sm transition rounded-lg hover:bg-slate-100">
+                            <button type="button" id="ai-intake-mic-btn" onclick="toggleSmartAudioIntake()" title="Bấm để ghi âm trực tiếp gửi AI nghe (bấm lần 2 để dừng & điền)"
+                                    class="absolute right-2 top-1/2 -translate-y-1/2 text-indigo-600 hover:text-rose-600 p-1.5 text-sm transition rounded-lg hover:bg-rose-50">
                                 <i class="fa-solid fa-microphone"></i>
                             </button>
                         </div>
@@ -1286,9 +1289,21 @@
                             <span>Điền Tự Động</span>
                         </button>
                     </div>
+                    <!-- Live Audio Recording Bar -->
+                    <div id="ai-audio-rec-bar" class="hidden mt-2 p-2.5 bg-rose-50 border border-rose-200 rounded-xl flex items-center justify-between gap-2 text-xs">
+                        <div class="flex items-center gap-2 text-rose-700 font-bold">
+                            <span class="w-2.5 h-2.5 rounded-full bg-rose-600 animate-ping inline-block"></span>
+                            <span>Đang ghi âm giọng bác sĩ... <span id="ai-audio-rec-timer" class="font-mono">0:00</span></span>
+                        </div>
+                        <button type="button" onclick="toggleSmartAudioIntake()"
+                                class="px-3 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold shadow-sm flex items-center gap-1">
+                            <i class="fa-solid fa-stop text-[10px]"></i>
+                            <span>Dừng & Điền ngay</span>
+                        </button>
+                    </div>
                     <div id="ai-intake-status" class="hidden text-xs text-indigo-700 mt-2 font-medium flex items-center gap-2">
                         <i class="fa-solid fa-spinner fa-spin"></i>
-                        <span>AI đang phân tích câu nói và tự động điền toàn bộ các ô bên dưới...</span>
+                        <span id="ai-intake-status-text">AI đang nghe & phân tích câu nói theo từ điển riêng của phòng khám...</span>
                     </div>
                 </div>
 
@@ -2947,10 +2962,57 @@
         <span class="w-2 h-2 rounded-full bg-emerald-400 animate-ping sm:block hidden"></span>
     </button>
 
+    <!-- VOICE LEARNING MEMORY MODAL -->
+    <div id="voice-memory-modal" class="hidden fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-3 md:p-4">
+        <div class="bg-white w-full max-w-xl rounded-2xl shadow-2xl border border-slate-100 overflow-hidden flex flex-col max-h-[88vh]">
+            <div class="bg-gradient-to-r from-indigo-700 to-teal-700 px-5 py-4 text-white flex items-center justify-between">
+                <div class="flex items-center gap-2.5">
+                    <div class="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center text-base">
+                        <i class="fa-solid fa-brain"></i>
+                    </div>
+                    <div>
+                        <h3 class="font-extrabold text-sm md:text-base">Trí Nhớ Giọng Nói AI (Tự Học)</h3>
+                        <p id="voice-memory-subtitle" class="text-[11px] text-indigo-100">AI tự ghi nhớ mỗi khi bác sĩ sửa lại từ nghe nhầm trước khi lưu</p>
+                    </div>
+                </div>
+                <button type="button" onclick="closeVoiceMemoryModal()" class="text-white/80 hover:text-white p-1">
+                    <i class="fa-solid fa-xmark text-lg"></i>
+                </button>
+            </div>
+
+            <!-- Add Manual Rule -->
+            <div class="p-4 bg-slate-50 border-b border-slate-200 space-y-2">
+                <p class="text-[11px] font-bold text-slate-600 uppercase">Dạy thêm từ hay nói tắt / hay nghe nhầm:</p>
+                <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                    <select id="vm-field" class="sm:col-span-3 px-2.5 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700">
+                        <option value="general">Tất cả ô</option>
+                        <option value="procedure">Thủ thuật</option>
+                        <option value="address">Địa chỉ</option>
+                        <option value="name">Họ tên</option>
+                        <option value="tooth">Vị trí răng</option>
+                    </select>
+                    <input type="text" id="vm-wrong" placeholder="Từ nghe nhầm / nói tắt..."
+                           class="sm:col-span-4 px-2.5 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800">
+                    <input type="text" id="vm-correct" placeholder="Đổi thành từ chuẩn..."
+                           class="sm:col-span-3 px-2.5 py-2 bg-white border border-slate-200 rounded-xl text-xs text-slate-800">
+                    <button type="button" onclick="addVoiceMemoryRule()"
+                            class="sm:col-span-2 py-2 px-3 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-sm transition">
+                        + Dạy AI
+                    </button>
+                </div>
+            </div>
+
+            <!-- Rules List -->
+            <div id="voice-memory-list" class="p-4 overflow-y-auto custom-scrollbar space-y-2 flex-1 bg-white">
+                <p class="text-xs text-slate-400 text-center py-6">Đang tải bộ nhớ AI...</p>
+            </div>
+        </div>
+    </div>
+
     <!-- TOAST NOTIFICATION CONTAINER -->
     <div id="toast-container" class="fixed bottom-20 md:bottom-6 right-4 z-50 flex flex-col gap-2 pointer-events-none max-w-sm"></div>
 
     <!-- App JavaScript -->
-    <script src="/static/app.js?v=ai2.5-auto-backup"></script>
+    <script src="/static/app.js?v=ai3.0-voice-learn"></script>
 </body>
 </html>

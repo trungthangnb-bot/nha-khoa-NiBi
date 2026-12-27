@@ -182,6 +182,25 @@ CREATE TABLE IF NOT EXISTS supply_transactions(
 );
 CREATE INDEX IF NOT EXISTS ix_sup_trans_sup ON supply_transactions(supply_id);
 CREATE INDEX IF NOT EXISTS ix_sup_trans_date ON supply_transactions(created_at);
+
+CREATE TABLE IF NOT EXISTS ai_voice_corrections(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    field TEXT NOT NULL,
+    wrong_text TEXT NOT NULL,
+    correct_text TEXT NOT NULL,
+    hit_count INTEGER NOT NULL DEFAULT 1,
+    updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+    UNIQUE(field, wrong_text)
+);
+CREATE INDEX IF NOT EXISTS ix_ai_vc_hits ON ai_voice_corrections(hit_count DESC, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS ai_voice_examples(
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    spoken_text TEXT NOT NULL,
+    ai_json TEXT NOT NULL DEFAULT '{}',
+    final_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+);
 """
 
 
