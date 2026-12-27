@@ -1294,11 +1294,41 @@
 
                 <!-- Section: Hành chính -->
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                    <div>
-                        <label class="block text-xs font-bold uppercase text-slate-500 mb-1">Họ và tên bệnh nhân <span class="text-rose-500">*</span></label>
-                        <input type="text" id="pm-name" required
+                    <div class="relative">
+                        <div class="flex items-center justify-between mb-1">
+                            <label class="block text-xs font-bold uppercase text-slate-500">Họ và tên bệnh nhân <span class="text-rose-500">*</span></label>
+                            <span id="pm-dup-confirmed-pill" class="hidden px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                <i class="fa-solid fa-check mr-0.5"></i>Đã xác nhận không trùng
+                            </span>
+                        </div>
+                        <input type="text" id="pm-name" required autocomplete="off" oninput="scheduleDuplicateNameCheck()"
                                class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 font-semibold focus:bg-white focus:border-teal-500 focus:ring-2 focus:ring-teal-200 outline-none transition text-sm"
                                placeholder="Ví dụ: Nguyễn Văn A">
+
+                        <!-- Bong bóng gợi ý bệnh nhân trùng tên -->
+                        <div id="pm-dup-bubble" class="hidden absolute left-0 right-0 md:right-auto md:w-[460px] top-full mt-2 z-50 bg-white rounded-2xl shadow-2xl border-2 border-amber-400 overflow-hidden">
+                            <div class="bg-gradient-to-r from-amber-50 to-orange-50 px-3.5 py-2.5 border-b border-amber-200 flex items-center justify-between gap-2">
+                                <div class="flex items-center gap-2 min-w-0">
+                                    <span class="w-6 h-6 rounded-full bg-amber-500 text-white flex items-center justify-center text-xs flex-shrink-0">
+                                        <i class="fa-solid fa-user-check"></i>
+                                    </span>
+                                    <div class="min-w-0">
+                                        <p id="pm-dup-bubble-title" class="text-xs font-extrabold text-amber-900 truncate">Phát hiện bệnh nhân trùng tên</p>
+                                        <p class="text-[10px] text-amber-700">Bấm vào bệnh nhân cũ để nhập đợt điều trị mới</p>
+                                    </div>
+                                </div>
+                            </div>
+                            <div id="pm-dup-bubble-list" class="max-h-56 overflow-y-auto custom-scrollbar divide-y divide-slate-100 p-1.5">
+                                <!-- Populated dynamically -->
+                            </div>
+                            <div class="bg-slate-50 px-3 py-2 border-t border-slate-200 flex items-center justify-end gap-2">
+                                <button type="button" onclick="confirmNotDuplicateName()"
+                                        class="w-full py-2 px-3 bg-white hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 border border-slate-300 hover:border-emerald-400 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 shadow-sm">
+                                    <i class="fa-solid fa-user-plus text-emerald-600"></i>
+                                    <span>Không trùng — Tạo bệnh nhân mới</span>
+                                </button>
+                            </div>
+                        </div>
                     </div>
                     <div>
                         <label class="block text-xs font-bold uppercase text-slate-500 mb-1">Số điện thoại</label>

@@ -562,6 +562,35 @@ def load_patient_detail(conn, pid):
             "totals": {"billed": billed, "paid": paid, "debt": debt}}
 
 
+@app.get("/api/patients/check-duplicate")
+def check_duplicate_patient_name(name: str = "", user=Depends(current_user)):
+    """Tìm nhanh các bệnh nhân đã có trùng họ tên (không phân biệt dấu) khi tiếp đón."""
+    cleaned = clean(name)
+    norm = strip_accents(cleaned)
+    if len(norm) < 2:
+        return {"matches": []}
+    with db() as conn:
+        rows = conn.execute(
+            """SELECT p.id, p.code, p.name, p.phone, p.yob, p.address, p.branch,
+                      COUNT(t.id) AS visits, MAX(t.visit_date) AS last_visit
+               FROM patients p
+               LEFT JOIN treatments t ON t.patient_id = p.id
+               WHERE p.search_text LIKE ?
+               GROUP BY p.id
+               ORDER BY MAX(t.visit_date) IS NULL, MAX(t.visit_date) DESC, p.id DESC
+               LIMIT 30""",
+            (f"%{norm}%",),
+        ).fetchall()
+    cur_year = dt.date.today().year
+    matches = []
+    for r in rows:
+        if strip_accents(r["name"]) == norm:
+            d = dict(r)
+            d["age"] = (cur_year - d["yob"]) if d.get("yob") else None
+            matches.append(d)
+    return {"matches": matches}
+
+
 @app.get("/api/patients/{pid}")
 def get_patient(pid: int, user=Depends(current_user)):
     with db() as conn:

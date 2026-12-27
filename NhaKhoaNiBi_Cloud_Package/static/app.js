@@ -1316,10 +1316,156 @@ function saveAddressToHistory(addr) {
 }
 
 // ==================== PATIENT INTAKE MODAL (CRITICAL USER REQ) ====================
+let pmDupTimer = null;
+let pmDupMatches = [];
+let pmDupConfirmedKey = '';
+
+function normalizeViName(s) {
+    if (!s) return '';
+    return String(s)
+        .trim()
+        .replace(/\s+/g, ' ')
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/g, 'd')
+        .replace(/Đ/g, 'D')
+        .toLowerCase();
+}
+
+function resetDuplicateNameBubble() {
+    if (pmDupTimer) {
+        clearTimeout(pmDupTimer);
+        pmDupTimer = null;
+    }
+    pmDupMatches = [];
+    pmDupConfirmedKey = '';
+    const bubble = document.getElementById('pm-dup-bubble');
+    if (bubble) bubble.classList.add('hidden');
+    const pill = document.getElementById('pm-dup-confirmed-pill');
+    if (pill) pill.classList.add('hidden');
+}
+
+function scheduleDuplicateNameCheck() {
+    // Chỉ kiểm tra trùng khi đang tạo bệnh nhân mới
+    if (document.getElementById('pm-id')?.value) return;
+    const rawName = (document.getElementById('pm-name')?.value || '').trim();
+    const norm = normalizeViName(rawName);
+    const bubble = document.getElementById('pm-dup-bubble');
+    const pill = document.getElementById('pm-dup-confirmed-pill');
+
+    if (norm !== pmDupConfirmedKey && pill) {
+        pill.classList.add('hidden');
+    }
+
+    if (pmDupTimer) clearTimeout(pmDupTimer);
+    if (norm.length < 2) {
+        pmDupMatches = [];
+        if (bubble) bubble.classList.add('hidden');
+        return;
+    }
+
+    pmDupTimer = setTimeout(async () => {
+        try {
+            const res = await api(`/api/patients/check-duplicate?name=${encodeURIComponent(rawName)}`);
+            // Đảm bảo tên ô nhập chưa bị đổi trong lúc chờ API
+            const currentNorm = normalizeViName(document.getElementById('pm-name')?.value || '');
+            if (currentNorm !== norm) return;
+
+            pmDupMatches = (res && res.matches) ? res.matches : [];
+            if (pmDupMatches.length > 0 && pmDupConfirmedKey !== norm) {
+                renderDuplicateNameBubble(pmDupMatches);
+            } else if (bubble) {
+                bubble.classList.add('hidden');
+            }
+        } catch (_) {}
+    }, 220);
+}
+
+function renderDuplicateNameBubble(matches) {
+    const bubble = document.getElementById('pm-dup-bubble');
+    const title = document.getElementById('pm-dup-bubble-title');
+    const list = document.getElementById('pm-dup-bubble-list');
+    if (!bubble || !list) return;
+
+    if (title) {
+        title.textContent = `Có ${matches.length} bệnh nhân trùng tên đang tồn tại`;
+    }
+    list.innerHTML = matches.map(p => {
+        const yobStr = p.yob ? `SN ${p.yob}${p.age ? ` (${p.age}t)` : ''}` : 'Chưa rõ tuổi';
+        const phoneStr = p.phone ? `📞 ${escapeHtml(p.phone)}` : 'Chưa có SĐT';
+        const addrStr = p.address ? `📍 ${escapeHtml(p.address)}` : '';
+        const visitsStr = p.visits > 0 ? `${p.visits} lần khám` : 'Chưa có đợt khám';
+        return `
+            <button type="button" onclick="selectDuplicatePatientForNewTreatment(${p.id})"
+                    class="w-full text-left p-2.5 hover:bg-teal-50 rounded-xl transition flex items-center justify-between gap-2.5 group">
+                <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1.5 flex-wrap">
+                        <span class="font-extrabold text-slate-800 text-xs group-hover:text-teal-700">${escapeHtml(p.name)}</span>
+                        <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-mono font-bold">${escapeHtml(p.code || '')}</span>
+                        <span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 text-[10px] font-semibold">${yobStr}</span>
+                    </div>
+                    <p class="text-[11px] text-slate-500 mt-0.5 truncate">${phoneStr}${addrStr ? ` • ${addrStr}` : ''}</p>
+                    <p class="text-[10px] text-slate-400 mt-0.5">${visitsStr}${p.last_visit ? ` • Khám gần nhất: ${p.last_visit}` : ''}</p>
+                </div>
+                <span class="px-2.5 py-1.5 bg-teal-600 group-hover:bg-teal-700 text-white rounded-xl text-[11px] font-bold flex-shrink-0 shadow-sm flex items-center gap-1">
+                    <i class="fa-solid fa-plus text-[10px]"></i>
+                    <span>Nhập đợt mới</span>
+                </span>
+            </button>
+        `;
+    }).join('');
+
+    bubble.classList.remove('hidden');
+}
+
+function confirmNotDuplicateName() {
+    const rawName = (document.getElementById('pm-name')?.value || '').trim();
+    pmDupConfirmedKey = normalizeViName(rawName);
+    const bubble = document.getElementById('pm-dup-bubble');
+    if (bubble) bubble.classList.add('hidden');
+    const pill = document.getElementById('pm-dup-confirmed-pill');
+    if (pill) pill.classList.remove('hidden');
+    showToast('Đã xác nhận không trùng — Bạn có thể lưu thành bệnh nhân mới', 'info');
+}
+
+async function selectDuplicatePatientForNewTreatment(pid) {
+    // Lưu tạm các thông tin đợt điều trị nếu bác sĩ đã lỡ gõ sẵn trong form tiếp đón
+    const draft = {
+        date: document.getElementById('pm-t-date')?.value || '',
+        cat: document.getElementById('pm-t-cat')?.value || '',
+        dentist: document.getElementById('pm-t-dentist')?.value || '',
+        proc: (document.getElementById('pm-t-proc')?.value || '').trim(),
+        tooth: (document.getElementById('pm-t-tooth')?.value || '').trim(),
+        cost: document.getElementById('pm-t-cost')?.value || '0',
+        paid: document.getElementById('pm-t-paid')?.value || '0',
+        method: document.getElementById('pm-t-method')?.value || '',
+        next: document.getElementById('pm-t-next')?.value || ''
+    };
+
+    closePatientModal();
+    await openPatientDetail(pid);
+    openAddTreatmentModal();
+
+    // Tự điền lại các ô điều trị đã gõ (nếu có)
+    if (draft.date) { const el = document.getElementById('tm-date'); if (el) el.value = draft.date; }
+    if (draft.cat) { const el = document.getElementById('tm-category'); if (el) el.value = draft.cat; }
+    if (draft.dentist) { const el = document.getElementById('tm-dentist'); if (el) el.value = draft.dentist; }
+    if (draft.proc) { const el = document.getElementById('tm-procedure'); if (el) el.value = draft.proc; }
+    if (draft.tooth) { const el = document.getElementById('tm-tooth'); if (el) el.value = draft.tooth; }
+    if (draft.cost && draft.cost !== '0') { const el = document.getElementById('tm-cost'); if (el) el.value = draft.cost; }
+    if (draft.paid && draft.paid !== '0') { const el = document.getElementById('tm-paid'); if (el) el.value = draft.paid; }
+    if (draft.method) { const el = document.getElementById('tm-method'); if (el) el.value = draft.method; }
+    if (draft.next) { const el = document.getElementById('tm-next-date'); if (el) el.value = draft.next; }
+
+    const p = state.currentPatient?.patient;
+    showToast(`Đã chọn ${p ? `${p.name} (${p.code})` : 'bệnh nhân cũ'} — Mời nhập đợt điều trị mới`, 'success');
+}
+
 function openPatientModal(editingPatient = null) {
     const modal = document.getElementById('patient-modal');
     const form = document.getElementById('patient-form');
     form.reset();
+    resetDuplicateNameBubble();
 
     const title = document.getElementById('patient-modal-title');
     const btnSaveText = document.getElementById('btn-save-patient-text');
@@ -1379,6 +1525,7 @@ function openPatientModal(editingPatient = null) {
 }
 
 function closePatientModal() {
+    resetDuplicateNameBubble();
     const modal = document.getElementById('patient-modal');
     if (modal) modal.classList.add('hidden');
 }
@@ -1438,6 +1585,15 @@ async function submitPatientForm() {
     const isEdit = Boolean(pid);
 
     if (!isEdit) {
+        const normName = normalizeViName(name);
+        if (pmDupConfirmedKey === normName) {
+            payload.force = true;
+        } else if (pmDupMatches.length > 0) {
+            renderDuplicateNameBubble(pmDupMatches);
+            document.getElementById('pm-name')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            showToast('Có bệnh nhân trùng tên — Hãy chọn bệnh nhân cũ để nhập đợt mới hoặc bấm "Không trùng"', 'warning');
+            return;
+        }
         // Check if first treatment enabled
         const enableTreatment = document.getElementById('pm-enable-treatment')?.checked;
         if (enableTreatment) {
@@ -3945,7 +4101,10 @@ async function triggerAiIntakeParse() {
             const d = res.data;
             if (d.name) {
                 const el = document.getElementById('pm-name');
-                if (el) el.value = d.name;
+                if (el) {
+                    el.value = d.name;
+                    scheduleDuplicateNameCheck();
+                }
             }
             if (d.phone) {
                 const el = document.getElementById('pm-phone');
