@@ -12,13 +12,16 @@ import logging
 import os
 import shutil
 import sqlite3
+import threading
 import time
 from typing import Optional
 
 from . import db as dbm
-from .db import SCHEMA, db
+from .db import SCHEMA, db, run_atomic_batch
 
 logger = logging.getLogger("nibi.backup")
+_backup_lock = threading.Lock()
+REQUIRED_CORE_TABLES = ("users", "settings", "patients", "treatments", "payments", "appointments")
 
 BACKUP_DIR = os.path.join(dbm.BASE_DIR, "data", "backups")
 INFO_FILE = os.path.join(BACKUP_DIR, "backup_info.json")
@@ -128,104 +131,117 @@ def cleanup_old_backups(keep_latest: int = 1) -> list[str]:
 
 def create_full_backup(reason: str = "manual", triggered_by: str = "admin") -> dict:
     """Sao lưu toàn bộ cơ sở dữ liệu hiện tại (Turso Cloud hoặc SQLite) thành 1 file SQLite hoàn chỉnh."""
-    ensure_backup_dir()
-    now_str = dt.datetime.now().strftime("%Y-%m-%d_%H%M%S")
-    today_str = dt.date.today().isoformat()
-    filename = f"NiBi_Backup_{now_str}.db"
-    target_path = os.path.join(BACKUP_DIR, filename)
+    with _backup_lock:
+        ensure_backup_dir()
+        now_str = dt.datetime.now().strftime("%Y-%m-%d_%H%M%S")
+        today_str = dt.date.today().isoformat()
+        filename = f"NiBi_Backup_{now_str}.db"
+        target_path = os.path.join(BACKUP_DIR, filename)
 
-    logger.info("Starting database backup (%s) -> %s", reason, filename)
+        logger.info("Starting database backup (%s) -> %s", reason, filename)
 
-    with db() as conn:
-        dst = sqlite3.connect(target_path)
         try:
-            dst.execute("PRAGMA foreign_keys=OFF")
-            dst.executescript(SCHEMA)
-
-            table_counts = {}
-            for table in TABLES_TO_BACKUP:
+            with db() as conn:
+                dst = sqlite3.connect(target_path)
                 try:
-                    rows = conn.execute(f"SELECT * FROM {table}").fetchall()
-                except Exception as err:
-                    logger.warning("Could not read table %s: %s", table, err)
-                    continue
+                    dst.execute("PRAGMA foreign_keys=OFF")
+                    dst.executescript(SCHEMA)
 
-                if not rows:
-                    table_counts[table] = 0
-                    continue
+                    table_counts = {}
+                    for table in TABLES_TO_BACKUP:
+                        rows = conn.execute(f"SELECT * FROM {table}").fetchall()
+                        if not rows:
+                            table_counts[table] = 0
+                            continue
 
-                first = rows[0]
-                cols = list(first.keys()) if hasattr(first, "keys") else [d[0] for d in conn.description]
-                col_list_str = ",".join(f'"{c}"' for c in cols)
-                placeholders = ",".join("?" * len(cols))
-                data_to_insert = [tuple(r[c] for c in cols) for r in rows]
+                        first = rows[0]
+                        cols = list(first.keys()) if hasattr(first, "keys") else [d[0] for d in conn.description]
+                        col_list_str = ",".join(f'"{c}"' for c in cols)
+                        placeholders = ",".join("?" * len(cols))
+                        data_to_insert = [tuple(r[c] for c in cols) for r in rows]
 
-                dst.executemany(f"INSERT OR REPLACE INTO {table} ({col_list_str}) VALUES ({placeholders})", data_to_insert)
-                table_counts[table] = len(rows)
+                        dst.executemany(
+                            f"INSERT OR REPLACE INTO {table} ({col_list_str}) VALUES ({placeholders})",
+                            data_to_insert,
+                        )
+                        table_counts[table] = len(rows)
 
-            dst.execute("PRAGMA foreign_keys=ON")
-            dst.commit()
-        finally:
-            dst.close()
+                    dst.execute("PRAGMA foreign_keys=ON")
+                    dst.commit()
 
-    # Dọn dẹp bản sao lưu cũ (chỉ giữ 1 bản mới nhất)
-    deleted_old = cleanup_old_backups(keep_latest=1)
+                    # Xác minh toàn vẹn file sao lưu trước khi công nhận thành công
+                    integrity = dst.execute("PRAGMA integrity_check").fetchone()
+                    if not integrity or str(integrity[0]).lower() != "ok":
+                        raise RuntimeError(f"Backup integrity check failed: {integrity}")
+                finally:
+                    dst.close()
+        except Exception:
+            if os.path.exists(target_path):
+                try:
+                    os.remove(target_path)
+                except Exception:
+                    pass
+            raise
 
-    size_kb = round(os.path.getsize(target_path) / 1024, 1)
-    backup_time_str = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        # Chỉ dọn dẹp bản sao lưu cũ SAU KHI bản mới đã hoàn tất và qua integrity_check
+        deleted_old = cleanup_old_backups(keep_latest=1)
 
-    info = {
-        "exists": True,
-        "filename": filename,
-        "last_backup_time": backup_time_str,
-        "last_backup_date": today_str,
-        "size_kb": size_kb,
-        "reason": reason,
-        "triggered_by": triggered_by,
-        "counts": table_counts,
-        "deleted_old_backups": deleted_old,
-    }
+        size_kb = round(os.path.getsize(target_path) / 1024, 1)
+        backup_time_str = dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    try:
-        with open(INFO_FILE, "w", encoding="utf-8") as f:
-            json.dump(info, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        logger.warning("Failed to write backup info file: %s", e)
+        info = {
+            "exists": True,
+            "filename": filename,
+            "last_backup_time": backup_time_str,
+            "last_backup_date": today_str,
+            "size_kb": size_kb,
+            "reason": reason,
+            "triggered_by": triggered_by,
+            "counts": table_counts,
+            "deleted_old_backups": deleted_old,
+        }
 
-    logger.info("Backup completed successfully: %s (size: %s KB, patients: %d, treatments: %d)",
-                filename, size_kb, table_counts.get("patients", 0), table_counts.get("treatments", 0))
+        try:
+            with open(INFO_FILE, "w", encoding="utf-8") as f:
+                json.dump(info, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            logger.warning("Failed to write backup info file: %s", e)
 
-    return info
+        logger.info("Backup completed successfully: %s (size: %s KB, patients: %d, treatments: %d)",
+                    filename, size_kb, table_counts.get("patients", 0), table_counts.get("treatments", 0))
+
+        return info
 
 
 def restore_full_backup(backup_sqlite_path: str, user: dict) -> dict:
-    """Khôi phục hoàn toàn cơ sở dữ liệu từ một file sao lưu SQLite."""
+    """Khôi phục hoàn toàn cơ sở dữ liệu từ một file sao lưu SQLite an toàn trong transaction."""
     if not os.path.exists(backup_sqlite_path):
         raise FileNotFoundError("Không tìm thấy file sao lưu để khôi phục")
 
-    src = sqlite3.connect(backup_sqlite_path)
-    src.row_factory = sqlite3.Row
+    with _backup_lock:
+        src = sqlite3.connect(backup_sqlite_path)
+        src.row_factory = sqlite3.Row
 
-    try:
-        # Kiểm tra tính toàn vẹn của file sao lưu
-        chk = src.execute("SELECT name FROM sqlite_master WHERE type='table' AND name='patients'").fetchone()
-        if not chk:
-            raise ValueError("File sao lưu không hợp lệ: Không tìm thấy bảng bệnh nhân")
+        try:
+            # 1. Xác minh toàn vẹn file SQLite nguồn TRƯỚC KHI đụng vào dữ liệu hiện tại
+            integrity = src.execute("PRAGMA integrity_check").fetchone()
+            if not integrity or str(integrity[0]).lower() != "ok":
+                raise ValueError("File sao lưu bị hỏng (integrity_check thất bại), đã hủy khôi phục để bảo vệ dữ liệu")
 
-        restored_counts = {}
+            existing_tables = {
+                r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            }
+            missing_core = [t for t in REQUIRED_CORE_TABLES if t not in existing_tables]
+            if missing_core:
+                raise ValueError(f"File sao lưu không hợp lệ: Thiếu bảng bắt buộc ({', '.join(missing_core)})")
 
-        with db() as conn:
-            # Xóa các bảng dữ liệu cũ
-            for t in TABLES_CLEAR_ORDER:
-                try:
-                    conn.execute(f"DELETE FROM {t}")
-                except Exception as e:
-                    logger.warning("Clear table %s warning: %s", t, e)
+            # 2. Đọc sẵn toàn bộ dữ liệu từ file nguồn vào bộ nhớ để chuẩn bị atomic batch
+            restored_counts = {}
+            statements = [(f"DELETE FROM {t}", ()) for t in TABLES_CLEAR_ORDER]
 
-            # Nạp dữ liệu từ file sao lưu sang cơ sở dữ liệu hoạt động
             for table in TABLES_TO_BACKUP:
-                chk_t = src.execute(f"SELECT name FROM sqlite_master WHERE type='table' AND name='{table}'").fetchone()
-                if not chk_t:
+                if table not in existing_tables:
+                    restored_counts[table] = 0
                     continue
 
                 rows = src.execute(f"SELECT * FROM {table}").fetchall()
@@ -233,22 +249,16 @@ def restore_full_backup(backup_sqlite_path: str, user: dict) -> dict:
                     restored_counts[table] = 0
                     continue
 
-                first = rows[0]
-                cols = list(first.keys())
+                cols = list(rows[0].keys())
                 col_list_str = ",".join(f'"{c}"' for c in cols)
                 placeholders = ",".join("?" * len(cols))
-                data_to_insert = [tuple(r[c] for c in cols) for r in rows]
-
-                # Chia chunk 100 dòng để tối ưu và không bị nghẽn payload
-                chunk_size = 100
-                for i in range(0, len(data_to_insert), chunk_size):
-                    chunk = data_to_insert[i:i + chunk_size]
-                    conn.executemany(f"INSERT INTO {table} ({col_list_str}) VALUES ({placeholders})", chunk)
-
+                insert_sql = f"INSERT INTO {table} ({col_list_str}) VALUES ({placeholders})"
+                for r in rows:
+                    statements.append((insert_sql, tuple(r[c] for c in cols)))
                 restored_counts[table] = len(rows)
 
-            # Ghi vết vào nhật ký bảo mật
-            conn.execute(
+            # Ghi vết vào nhật ký bảo mật trong cùng giao dịch
+            statements.append((
                 "INSERT INTO audit_logs(username,full_name,action,entity,entity_id,patient_id,patient_name,summary,changes,is_read)"
                 " VALUES(?,?,?,?,?,?,?,?,?,1)",
                 (
@@ -262,13 +272,17 @@ def restore_full_backup(backup_sqlite_path: str, user: dict) -> dict:
                     f"Khôi phục hoàn toàn cơ sở dữ liệu từ file {os.path.basename(backup_sqlite_path)}: {restored_counts.get('patients', 0)} bệnh nhân, {restored_counts.get('treatments', 0)} đợt điều trị",
                     json.dumps(restored_counts, ensure_ascii=False),
                 ),
-            )
+            ))
 
-    finally:
-        src.close()
+            # 3. Thực thi toàn bộ xóa + nạp trong 1 transaction/atomic batch
+            with db() as conn:
+                run_atomic_batch(conn, statements)
 
-    logger.info("Database restore finished successfully: %s", restored_counts)
-    return restored_counts
+        finally:
+            src.close()
+
+        logger.info("Database restore finished successfully: %s", restored_counts)
+        return restored_counts
 
 
 def check_and_run_weekly_backup() -> Optional[dict]:
@@ -316,7 +330,7 @@ async def start_backup_scheduler():
     await asyncio.sleep(5)
     while True:
         try:
-            check_and_run_weekly_backup()
+            await asyncio.to_thread(check_and_run_weekly_backup)
         except Exception as e:
             logger.warning("Backup scheduler check error: %s", e)
         # Kiểm tra lại mỗi 3600 giây (1 giờ)

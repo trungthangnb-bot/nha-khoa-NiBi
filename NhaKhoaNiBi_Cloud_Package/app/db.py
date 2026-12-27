@@ -78,6 +78,9 @@ CREATE TABLE IF NOT EXISTS patients(
     updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE INDEX IF NOT EXISTS ix_patients_branch ON patients(branch);
+CREATE INDEX IF NOT EXISTS ix_patients_phone ON patients(phone);
+CREATE INDEX IF NOT EXISTS ix_sessions_expires ON sessions(expires_at);
+CREATE INDEX IF NOT EXISTS ix_sessions_user ON sessions(user_id);
 
 CREATE TABLE IF NOT EXISTS treatments(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -97,6 +100,7 @@ CREATE TABLE IF NOT EXISTS treatments(
 );
 CREATE INDEX IF NOT EXISTS ix_treat_patient ON treatments(patient_id);
 CREATE INDEX IF NOT EXISTS ix_treat_date ON treatments(visit_date);
+CREATE INDEX IF NOT EXISTS ix_treat_patient_date ON treatments(patient_id, visit_date);
 
 CREATE TABLE IF NOT EXISTS payments(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -110,6 +114,7 @@ CREATE TABLE IF NOT EXISTS payments(
     created_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE INDEX IF NOT EXISTS ix_pay_treat ON payments(treatment_id);
+CREATE INDEX IF NOT EXISTS ix_pay_patient ON payments(patient_id);
 CREATE INDEX IF NOT EXISTS ix_pay_date ON payments(paid_on);
 
 CREATE TABLE IF NOT EXISTS appointments(
@@ -125,6 +130,7 @@ CREATE TABLE IF NOT EXISTS appointments(
 );
 CREATE INDEX IF NOT EXISTS ix_appt_date ON appointments(appt_date);
 CREATE INDEX IF NOT EXISTS ix_appt_patient ON appointments(patient_id);
+CREATE INDEX IF NOT EXISTS ix_appt_date_status ON appointments(appt_date, status);
 
 CREATE TABLE IF NOT EXISTS audit_logs(
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -239,6 +245,17 @@ class TursoConnection:
         if stmts:
             self._client.batch(stmts)
 
+    def execute_batch(self, statements):
+        """Execute a list of (sql, params) atomically in one Turso batch transaction."""
+        if not statements:
+            return []
+        stmts = [
+            libsql_client.Statement(sql, list(params) if params is not None else [])
+            for sql, params in statements
+        ]
+        res_list = self._client.batch(stmts)
+        return [TursoCursor(r) for r in res_list]
+
     def commit(self):
         pass
 
@@ -247,6 +264,18 @@ class TursoConnection:
 
     def close(self):
         pass
+
+
+def run_atomic_batch(conn, statements):
+    """Run (sql, params) statements atomically on both Turso (HTTP batch) and SQLite (transaction)."""
+    if not statements:
+        return []
+    if hasattr(conn, "execute_batch"):
+        return conn.execute_batch(statements)
+    cursors = []
+    for sql, params in statements:
+        cursors.append(conn.execute(sql, params or ()))
+    return cursors
 
 
 _turso_client = None

@@ -16,12 +16,13 @@ from typing import Optional
 
 from fastapi import Cookie, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from . import db as dbm
-from .db import APPT_KINDS, APPT_STATUSES, BRANCHES, CATEGORIES, METHODS, SUPPLY_CATEGORIES, SUPPLY_UNITS, db, patient_search_text
+from .db import APPT_KINDS, APPT_STATUSES, BRANCHES, CATEGORIES, METHODS, SUPPLY_CATEGORIES, SUPPLY_UNITS, db, patient_search_text, run_atomic_batch
 from .excel_exporter import generate_nibi_excel_workbook
 from .ai_assistant import parse_intake_with_ai, answer_clinic_query, parse_supply_with_ai
 from .backup import BACKUP_DIR, check_and_run_weekly_backup, create_full_backup, get_backup_info, get_latest_backup_path, restore_full_backup, start_backup_scheduler
@@ -49,6 +50,7 @@ async def lifespan(_app):
 
 
 app = FastAPI(title="NiBi Dental", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=500)
 
 
 @app.exception_handler(RequestValidationError)
@@ -59,11 +61,17 @@ async def validation_handler(_request, exc):
 
 
 @app.middleware("http")
-async def no_cache(request: Request, call_next):
+async def security_and_cache_headers(request: Request, call_next):
     resp = await call_next(request)
-    if not request.url.path.startswith("/api/"):
+    path = request.url.path
+    if path.startswith("/api/"):
+        resp.headers["Cache-Control"] = "no-store"
+    elif path.startswith("/static/") and any(path.endswith(ext) for ext in (".png", ".jpg", ".ico", ".svg", ".webp", ".woff2")):
+        resp.headers["Cache-Control"] = "public, max-age=604800"
+    else:
         resp.headers["Cache-Control"] = "no-cache"
     resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["X-Frame-Options"] = "SAMEORIGIN"
     resp.headers["Referrer-Policy"] = "same-origin"
     return resp
 
@@ -783,32 +791,32 @@ def execute_patient_merge(conn, user, target_id: int, source_ids: list[int]) -> 
     combined_notes = " | ".join(notes_list)
     new_search = patient_search_text(target["name"], new_phone, target.get("phone_note", ""), new_address, target["code"])
 
-    conn.execute(
-        "UPDATE patients SET phone=?, yob=?, address=?, branch=?, medical_history=?, notes=?, search_text=?, "
-        "updated_at=datetime('now','localtime') WHERE id=?",
-        (new_phone, new_yob, new_address, new_branch, combined_med, combined_notes, new_search, target_id),
-    )
-
-    conn.execute(f"UPDATE treatments SET patient_id = ? WHERE patient_id IN ({placeholders})", [target_id, *source_ids])
-    conn.execute(f"UPDATE payments SET patient_id = ? WHERE patient_id IN ({placeholders})", [target_id, *source_ids])
-    conn.execute(f"UPDATE appointments SET patient_id = ? WHERE patient_id IN ({placeholders})", [target_id, *source_ids])
-    conn.execute(f"UPDATE audit_logs SET patient_id = ? WHERE patient_id IN ({placeholders})", [target_id, *source_ids])
-
-    conn.execute(f"DELETE FROM patients WHERE id IN ({placeholders})", source_ids)
-
     source_labels = [f"{s['name']} ({s['code']})" for s in sources]
     summary = f"Gộp {len(source_ids)} hồ sơ trùng [{', '.join(source_labels)}] vào hồ sơ chính {target['name']} ({target['code']})"
-    audit(
-        conn,
-        user,
-        "patient_merge",
-        entity="patient",
-        entity_id=target_id,
-        patient_id=target_id,
-        patient_name=target["name"],
-        summary=summary,
-        changes=[{"field": "Hồ sơ đã gộp", "label": "Gộp hồ sơ", "old": [dict(s) for s in sources], "new": target["code"]}],
+    audit_is_read = 1 if user.get("role") == "admin" else 0
+    audit_changes = json.dumps(
+        [{"field": "Hồ sơ đã gộp", "label": "Gộp hồ sơ", "old": [dict(s) for s in sources], "new": target["code"]}],
+        ensure_ascii=False,
     )
+
+    run_atomic_batch(conn, [
+        (
+            "UPDATE patients SET phone=?, yob=?, address=?, branch=?, medical_history=?, notes=?, search_text=?, "
+            "updated_at=datetime('now','localtime') WHERE id=?",
+            (new_phone, new_yob, new_address, new_branch, combined_med, combined_notes, new_search, target_id),
+        ),
+        (f"UPDATE treatments SET patient_id = ? WHERE patient_id IN ({placeholders})", [target_id, *source_ids]),
+        (f"UPDATE payments SET patient_id = ? WHERE patient_id IN ({placeholders})", [target_id, *source_ids]),
+        (f"UPDATE appointments SET patient_id = ? WHERE patient_id IN ({placeholders})", [target_id, *source_ids]),
+        (f"UPDATE audit_logs SET patient_id = ? WHERE patient_id IN ({placeholders})", [target_id, *source_ids]),
+        (f"DELETE FROM patients WHERE id IN ({placeholders})", source_ids),
+        (
+            "INSERT INTO audit_logs(username,full_name,action,entity,entity_id,patient_id,patient_name,summary,changes,is_read)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (user["username"], user["full_name"], "patient_merge", "patient", target_id, target_id, target["name"],
+             summary, audit_changes, audit_is_read),
+        ),
+    ])
 
     return {
         "ok": True,
@@ -988,15 +996,29 @@ def collect_debt(pid: int, data: CollectIn, user=Depends(current_user)):
         if data.amount > total_debt:
             raise HTTPException(422, f"Số tiền thu ({money_text(data.amount)}) lớn hơn tổng nợ ({money_text(total_debt)})")
         left, parts = data.amount, []
+        pay_date = today_iso()
+        pay_note = clean(data.note)
+        batch_stmts = []
         for r in rows:
             if left <= 0:
                 break
             take = min(left, r["cost"] - r["paid"])
-            add_payment(conn, user, r, take, method, today_iso(), clean(data.note))
+            batch_stmts.append((
+                "INSERT INTO payments(treatment_id,patient_id,amount,method,paid_on,note,created_by) VALUES(?,?,?,?,?,?,?)",
+                (r["id"], r["patient_id"], take, method, pay_date, pay_note, user["username"]),
+            ))
             parts.append({"treatment_id": r["id"], "procedure": r["procedure"], "amount": take})
             left -= take
-        audit(conn, user, "payment", "patient", pid, pid, p["name"],
-              f"Thu nợ {money_text(data.amount)} ({method}) — còn nợ {money_text(total_debt - data.amount)}")
+        batch_stmts.append((
+            "INSERT INTO audit_logs(username,full_name,action,entity,entity_id,patient_id,patient_name,summary,changes,is_read)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (
+                user["username"], user["full_name"], "payment", "patient", pid, pid, p["name"],
+                f"Thu nợ {money_text(data.amount)} ({method}) — còn nợ {money_text(total_debt - data.amount)}",
+                "[]", 1 if user.get("role") == "admin" else 0,
+            ),
+        ))
+        run_atomic_batch(conn, batch_stmts)
     return {"ok": True, "applied": parts, "remaining_debt": total_debt - data.amount}
 
 
@@ -1119,13 +1141,23 @@ def list_appointments(kind: str = "", when: str = "month", branch: str = "", q: 
             f"p.phone_note AS patient_phone_note {base} {extra} ORDER BY {order} LIMIT ?",
             params + ep + [max(1, min(limit, 300))]).fetchall()
 
-        def count(cond, cp):
-            return conn.execute(f"SELECT COUNT(*) {base} {cond}", params + cp).fetchone()[0]
+        month_start = cur_month + "-01"
+        y_m = [int(x) for x in cur_month.split("-")]
+        month_end = f"{y_m[0] + (1 if y_m[1] == 12 else 0):04d}-{(1 if y_m[1] == 12 else y_m[1] + 1):02d}-01"
+        cnt_row = conn.execute(
+            f"""SELECT
+                COALESCE(SUM(CASE WHEN a.appt_date >= ? AND a.appt_date < ? THEN 1 ELSE 0 END), 0) AS c_month,
+                COALESCE(SUM(CASE WHEN a.appt_date = ? THEN 1 ELSE 0 END), 0) AS c_today,
+                COALESCE(SUM(CASE WHEN a.appt_date >= ? AND a.status = 'Chờ đến' THEN 1 ELSE 0 END), 0) AS c_upcoming,
+                COALESCE(SUM(CASE WHEN a.appt_date < ? AND a.status = 'Chờ đến' THEN 1 ELSE 0 END), 0) AS c_overdue
+            {base}""",
+            [month_start, month_end, today, today, today] + params,
+        ).fetchone()
         counts = {
-            "month": count("AND substr(a.appt_date,1,7)=?", [cur_month]),
-            "today": count("AND a.appt_date=?", [today]),
-            "upcoming": count("AND a.appt_date>=? AND a.status='Chờ đến'", [today]),
-            "overdue": count("AND a.appt_date<? AND a.status='Chờ đến'", [today])
+            "month": cnt_row["c_month"],
+            "today": cnt_row["c_today"],
+            "upcoming": cnt_row["c_upcoming"],
+            "overdue": cnt_row["c_overdue"],
         }
     return {"items": [dict(r) for r in rows], "counts": counts, "current_month": cur_month}
 
@@ -1237,16 +1269,24 @@ def dashboard(branch: str = "", user=Depends(admin_only)):
     with db() as conn:
         patients = conn.execute("SELECT COUNT(*) FROM patients" + (" WHERE branch=?" if branch else ""),
                                 [branch] if branch else []).fetchone()[0]
-        visits_today = conn.execute(f"SELECT COUNT(*) FROM treatments t WHERE t.visit_date=? {bw}", [iso] + bp).fetchone()[0]
+        month_start = ym + "-01"
+        next_month_start = f"{today.year + (1 if today.month == 12 else 0):04d}-{(1 if today.month == 12 else today.month + 1):02d}-01"
+        t_stats = conn.execute(
+            f"""SELECT
+                COALESCE(SUM(CASE WHEN t.visit_date = ? THEN 1 ELSE 0 END), 0) AS v_today,
+                COALESCE(SUM(CASE WHEN t.visit_date >= ? AND t.visit_date < ? THEN 1 ELSE 0 END), 0) AS v_month
+            FROM treatments t WHERE t.visit_date >= ? AND t.visit_date < ? {bw}""",
+            [iso, month_start, next_month_start, month_start, next_month_start] + bp,
+        ).fetchone()
+        visits_today = t_stats["v_today"]
+        visits_month = t_stats["v_month"]
         p_bw, p_bp = ("AND branch=?", [branch]) if branch else ("", [])
         new_p_today = conn.execute(
-            f"SELECT COUNT(*) FROM patients WHERE substr(created_at,1,10)=? "
+            f"SELECT COUNT(*) FROM patients WHERE created_at >= ? AND created_at < ? "
             f"AND NOT EXISTS (SELECT 1 FROM treatments WHERE patient_id=patients.id AND visit_date=?) {p_bw}",
-            [iso, iso] + p_bp
+            [iso, (today + dt.timedelta(days=1)).isoformat(), iso] + p_bp
         ).fetchone()[0]
         visits_today += new_p_today
-        visits_month = conn.execute(f"SELECT COUNT(*) FROM treatments t WHERE substr(t.visit_date,1,7)=? {bw}",
-                                    [ym] + bp).fetchone()[0]
         groups = debt_groups(conn, branch)
         a_where, a_params = ("AND a.branch=?", [branch]) if branch else ("", [])
         appt_sql = ("SELECT a.*, p.name AS patient_name, p.phone AS patient_phone FROM appointments a "
@@ -1254,23 +1294,28 @@ def dashboard(branch: str = "", user=Depends(admin_only)):
         upcoming = [dict(r) for r in conn.execute(
             appt_sql + f"AND a.appt_date BETWEEN ? AND ? {a_where} ORDER BY a.appt_date, a.appt_time LIMIT 8",
             [iso, (today + dt.timedelta(days=7)).isoformat()] + a_params)]
-        overdue = conn.execute(
-            f"SELECT COUNT(*) FROM appointments a WHERE a.status='Chờ đến' AND a.appt_date<? {a_where}",
-            [iso] + a_params).fetchone()[0]
-        appts_today = conn.execute(
-            f"SELECT COUNT(*) FROM appointments a WHERE a.status='Chờ đến' AND a.appt_date=? {a_where}",
-            [iso] + a_params).fetchone()[0]
+        appt_cnts = conn.execute(
+            f"""SELECT
+                COALESCE(SUM(CASE WHEN a.appt_date < ? THEN 1 ELSE 0 END), 0) AS overdue,
+                COALESCE(SUM(CASE WHEN a.appt_date = ? THEN 1 ELSE 0 END), 0) AS appts_today
+            FROM appointments a WHERE a.status='Chờ đến' AND a.appt_date <= ? {a_where}""",
+            [iso, iso, iso] + a_params,
+        ).fetchone()
+        overdue = appt_cnts["overdue"]
+        appts_today = appt_cnts["appts_today"]
 
         sensitive = ("patient_edit", "patient_delete", "treatment_edit", "treatment_delete", "payment_delete")
         s_placeholders = ','.join('?' * len(sensitive))
-        alerts_today = conn.execute(
-            f"SELECT COUNT(*) FROM audit_logs WHERE action IN ({s_placeholders}) AND substr(at,1,10)=?",
-            list(sensitive) + [iso]
-        ).fetchone()[0]
-        alerts_unread = conn.execute(
-            f"SELECT COUNT(*) FROM audit_logs WHERE action IN ({s_placeholders}) AND is_read=0",
-            list(sensitive)
-        ).fetchone()[0]
+        tomorrow_iso = (today + dt.timedelta(days=1)).isoformat()
+        alert_cnts = conn.execute(
+            f"""SELECT
+                COALESCE(SUM(CASE WHEN at >= ? AND at < ? THEN 1 ELSE 0 END), 0) AS alerts_today,
+                COALESCE(SUM(CASE WHEN is_read = 0 THEN 1 ELSE 0 END), 0) AS alerts_unread
+            FROM audit_logs WHERE action IN ({s_placeholders})""",
+            [iso, tomorrow_iso] + list(sensitive),
+        ).fetchone()
+        alerts_today = alert_cnts["alerts_today"]
+        alerts_unread = alert_cnts["alerts_unread"]
 
         out = {"patients": patients, "visits_today": visits_today, "visits_month": visits_month,
                "debt": {"total": sum(g["debt"] for g in groups), "patients": len(groups), "top": [
@@ -1552,10 +1597,19 @@ def get_admin_alerts(limit: int = 50, user=Depends(admin_only)):
     sensitive = ("patient_edit", "patient_delete", "treatment_edit", "treatment_delete", "payment_delete")
     where = f"WHERE action IN ({','.join('?' * len(sensitive))})"
     params = list(sensitive)
-    today_iso = dt.date.today().isoformat()
+    today = dt.date.today()
+    today_iso = today.isoformat()
+    tomorrow_iso = (today + dt.timedelta(days=1)).isoformat()
     with db() as conn:
-        unread = conn.execute(f"SELECT COUNT(*) FROM audit_logs {where} AND is_read=0", params).fetchone()[0]
-        today_count = conn.execute(f"SELECT COUNT(*) FROM audit_logs {where} AND substr(at,1,10)=?", params + [today_iso]).fetchone()[0]
+        cnt = conn.execute(
+            f"""SELECT
+                COALESCE(SUM(CASE WHEN is_read=0 THEN 1 ELSE 0 END), 0) AS unread,
+                COALESCE(SUM(CASE WHEN at >= ? AND at < ? THEN 1 ELSE 0 END), 0) AS today_count
+            FROM audit_logs {where}""",
+            [today_iso, tomorrow_iso] + params,
+        ).fetchone()
+        unread = cnt["unread"]
+        today_count = cnt["today_count"]
         rows = conn.execute(f"SELECT * FROM audit_logs {where} ORDER BY id DESC LIMIT ?", params + [limit]).fetchall()
     items = []
     for r in rows:
@@ -2216,5 +2270,11 @@ def ai_parse_supply(req: SupplyAiParseIn, user=Depends(current_user)):
 def index():
     return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
+
+try:
+    from .desk_live import install_desk
+    install_desk(app, db, current_user)
+except Exception as _e:
+    logger.warning("desk_live not loaded: %s", _e)
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

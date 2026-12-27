@@ -16,13 +16,18 @@ import sqlite3
 import libsql_client
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, BASE_DIR)
+from app.db import _get_turso_config
+
 DB_PATH = os.path.join(BASE_DIR, "data", "nibi.db")
 BACKUP_PATH = os.path.join(BASE_DIR, "data", "nibi_backup.db")
 
-TURSO_URL = os.environ.get("TURSO_DATABASE_URL", "https://nha-khoa-nibi-nknibi.aws-ap-southeast-1.turso.io")
-TURSO_TOKEN = os.environ.get("TURSO_AUTH_TOKEN", "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicnciLCJpYXQiOjE3OTQwMjIyNzMsImlkIjoiMDFhMWI0MGUtODMwMS03ZWNiLWE4ODItNTk2MGQyZTljZDIyIiwia2lkIjoicl9rc3pzNWJLSTVUU1phWUQ1X20zNkE5bDNzb2hlOEY5c2JwSVRYVnJPZyIsInJpZCI6Ijg2MTZhMjZhLTMxMDgtNDQ0OS04Y2Y3LTdkNmEwNTA0ODQ0YiJ9.OHTPIylkZHvQr3Av3xiZqqVJXsOhHah0pvP-Cdy1t_oTm02Q2cMY8rY-8qYH0gc-v4UiT3kgwFFmVzuO8d1YCA")
+TURSO_URL, TURSO_TOKEN = _get_turso_config()
 
 def sync_cloud_to_local():
+    if not TURSO_URL or not TURSO_TOKEN:
+        print("❌ Thiếu cấu hình TURSO_DATABASE_URL hoặc TURSO_AUTH_TOKEN (biến môi trường hoặc turso_config.json).")
+        return False
     print("⏳ Đang đồng bộ dữ liệu từ Turso Cloud về máy tính phòng khám...")
     try:
         client = libsql_client.create_client_sync(TURSO_URL, auth_token=TURSO_TOKEN)
@@ -30,7 +35,7 @@ def sync_cloud_to_local():
         print(f"❌ Không thể kết nối Turso: {e}")
         return False
 
-    tables = ["users", "sessions", "settings", "patients", "treatments", "payments", "appointments", "audit_logs"]
+    tables = ["users", "sessions", "settings", "patients", "treatments", "payments", "appointments", "audit_logs", "supplies", "supply_transactions"]
 
     local_conn = sqlite3.connect(DB_PATH)
     local_cur = local_conn.cursor()

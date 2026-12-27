@@ -10,8 +10,13 @@ if sys.platform == "win32":
 
 import libsql_client
 
-TURSO_URL = "https://nha-khoa-nibi-nknibi.aws-ap-southeast-1.turso.io"
-TURSO_TOKEN = "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicnciLCJpYXQiOjE3OTQwMjIyNzMsImlkIjoiMDFhMWI0MGUtODMwMS03ZWNiLWE4ODItNTk2MGQyZTljZDIyIiwia2lkIjoicl9rc3pzNWJLSTVUU1phWUQ1X20zNkE5bDNzb2hlOEY5c2JwSVRYVnJPZyIsInJpZCI6Ijg2MTZhMjZhLTMxMDgtNDQ0OS04Y2Y3LTdkNmEwNTA0ODQ0YiJ9.OHTPIylkZHvQr3Av3xiZqqVJXsOhHah0pvP-Cdy1t_oTm02Q2cMY8rY-8qYH0gc-v4UiT3kgwFFmVzuO8d1YCA"
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, BASE_DIR)
+from app.db import _get_turso_config
+
+TURSO_URL, TURSO_TOKEN = _get_turso_config()
+if not TURSO_URL or not TURSO_TOKEN:
+    raise SystemExit("❌ Thiếu TURSO_DATABASE_URL hoặc TURSO_AUTH_TOKEN.")
 
 class TursoRow(dict):
     def __init__(self, cols, vals):

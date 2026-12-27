@@ -7,3 +7,9 @@ __pycache__/
 *.bat
 turso_config.json
 .env
+*.db
+*.db-wal
+*.db-shm
+data/backups/
+LINK_TRUY_CAP_DIEN_THOAI.txt
+qr_code_dienthoai.png

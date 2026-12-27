@@ -44,7 +44,7 @@ def call_gemini_api(prompt: str, system_instruction: str = "", api_key: str = ""
     if not api_key:
         return ""
 
-    candidate_models = ["gemini-flash-lite-latest", "gemini-3.5-flash", "gemini-flash-latest"]
+    candidate_models = ["gemini-2.5-flash", "gemini-flash-lite-latest", "gemini-flash-latest"]
     for model_name in candidate_models:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={api_key}"
         payload = {
@@ -289,30 +289,48 @@ def lookup_patient_records(conn, query: str):
     if revenue_intent and not patient_intent:
         return []
 
-    # Tải toàn bộ danh sách bệnh nhân từ CSDL (tốc độ cực nhanh < 1ms với SQLite)
-    all_patients = conn.execute(
-        "SELECT id, code, name, phone, phone_note, yob, address, branch, notes, search_text FROM patients"
-    ).fetchall()
-    if not all_patients:
-        return []
-
-    # 1. Phone number match
+    # 1. Phone number match (SQL trực tiếp, không tải cả bảng)
     phone_m = re.search(r'(0\d{8,10})', q)
     if phone_m:
-        p_matches = [p for p in all_patients if p[3] and phone_m.group(1) in p[3]]
+        p_matches = conn.execute(
+            "SELECT id, code, name, phone, phone_note, yob, address, branch, notes, search_text "
+            "FROM patients WHERE phone LIKE ? LIMIT 5",
+            (f"%{phone_m.group(1)}%",),
+        ).fetchall()
         if p_matches:
-            return p_matches[:5]
+            return p_matches
 
     # 2. Patient code match (e.g. BN00184, BN-00184, BN184)
     code_m = re.search(r'bn[-\s]?0*(\d+)', norm_q)
     if code_m:
         target_num = int(code_m.group(1))
-        p_matches = [
-            p for p in all_patients 
+        padded = f"BN{target_num:05d}"
+        p_matches = conn.execute(
+            "SELECT id, code, name, phone, phone_note, yob, address, branch, notes, search_text "
+            "FROM patients WHERE UPPER(code) = ? OR code LIKE ? LIMIT 10",
+            (padded, f"%{target_num}%"),
+        ).fetchall()
+        exact = [
+            p for p in p_matches
             if p[1] and re.search(r'\d+', p[1]) and int(re.search(r'\d+', p[1]).group()) == target_num
         ]
-        if p_matches:
-            return p_matches[:5]
+        if exact:
+            return exact[:5]
+
+    # 3. Lọc ứng viên bằng SQL theo các từ khóa có nghĩa trước khi chấm điểm (tránh tải toàn bảng)
+    tokens = [w for w in re.findall(r'[a-z0-9]+', norm_q) if len(w) >= 2 and w not in STOPWORDS]
+    if not tokens:
+        return []
+
+    like_conds = " OR ".join("search_text LIKE ?" for _ in tokens[:6])
+    like_params = [f"%{tok}%" for tok in tokens[:6]]
+    all_patients = conn.execute(
+        f"SELECT id, code, name, phone, phone_note, yob, address, branch, notes, search_text "
+        f"FROM patients WHERE {like_conds} LIMIT 80",
+        like_params,
+    ).fetchall()
+    if not all_patients:
+        return []
 
     # 3. Intelligent Match against patient names (tìm kiếm xuyên suốt toàn bộ bệnh nhân cũ & mới)
     matches = []

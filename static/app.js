@@ -87,7 +87,19 @@ function escapeHtml(str) {
         .replace(/&/g, '&amp;')
         .replace(/</g, '&lt;')
         .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function escapeJsAttr(str) {
+    if (!str) return '';
+    return String(str)
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'")
+        .replace(/"/g, '&quot;')
+        .replace(/</g, '\\u003c')
+        .replace(/>/g, '\\u003e')
+        .replace(/\r?\n/g, ' ');
 }
 
 function showToast(message, type = 'info') {
@@ -451,6 +463,10 @@ async function doLogout() {
     try {
         await api('/api/auth/logout', { method: 'POST' });
     } catch (_) {}
+    if (window._adminAlertInterval) {
+        clearInterval(window._adminAlertInterval);
+        window._adminAlertInterval = null;
+    }
     state.token = '';
     state.user = null;
     localStorage.removeItem('nibi_token');
@@ -495,11 +511,21 @@ async function onAuthenticated() {
     // Render address autocomplete suggestions & quick chips from history
     renderAddressSuggestions();
 
-    // Check silent alerts for admin
+    // Check silent alerts for admin (mỗi 60 giây, tự tạm dừng khi ẩn tab)
     if (isAdmin) {
         checkAdminAlerts();
         if (!window._adminAlertInterval) {
-            window._adminAlertInterval = setInterval(checkAdminAlerts, 20000);
+            window._adminAlertInterval = setInterval(() => {
+                if (!document.hidden) checkAdminAlerts();
+            }, 60000);
+        }
+        if (!window._adminAlertVisBound) {
+            window._adminAlertVisBound = true;
+            document.addEventListener('visibilitychange', () => {
+                if (!document.hidden && state.user && state.user.role === 'admin') {
+                    checkAdminAlerts();
+                }
+            });
         }
     }
 
@@ -664,7 +690,7 @@ async function loadDashboard() {
                         </div>
                         <div class="flex items-center gap-2 flex-shrink-0">
                             <span class="font-extrabold text-rose-600">${formatVND(d.debt)}</span>
-                            <button onclick="openCollectModalFor(${d.patient_id}, '${escapeHtml(d.name)}', ${d.debt})" class="px-2.5 py-1 bg-rose-50 text-rose-700 hover:bg-rose-100 font-bold rounded-lg transition text-[11px]">
+                            <button onclick="openCollectModalFor(${d.patient_id}, '${escapeJsAttr(d.name)}', ${d.debt})" class="px-2.5 py-1 bg-rose-50 text-rose-700 hover:bg-rose-100 font-bold rounded-lg transition text-[11px]">
                                 Thu nợ
                             </button>
                         </div>
@@ -1947,7 +1973,7 @@ async function loadDebts() {
                         <span class="text-[10px] uppercase font-bold text-slate-400 block">Số tiền còn nợ</span>
                         <span class="text-base font-extrabold text-rose-600">${formatVND(g.debt)}</span>
                     </div>
-                    <button onclick="openCollectModalFor(${g.patient_id}, '${escapeHtml(g.name)}', ${g.debt})" class="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs shadow-md shadow-rose-600/20 transition flex items-center gap-1.5 flex-shrink-0">
+                    <button onclick="openCollectModalFor(${g.patient_id}, '${escapeJsAttr(g.name)}', ${g.debt})" class="px-4 py-2 bg-rose-600 hover:bg-rose-700 text-white font-bold rounded-xl text-xs shadow-md shadow-rose-600/20 transition flex items-center gap-1.5 flex-shrink-0">
                         <i class="fa-solid fa-hand-holding-dollar"></i>
                         <span>Thu nợ</span>
                     </button>
@@ -2223,7 +2249,7 @@ function searchAppointmentPatient(q) {
                 box.innerHTML = '<p class="p-2 text-slate-400 text-center">Không tìm thấy</p>';
             } else {
                 box.innerHTML = data.items.map(p => `
-                    <div class="p-2 hover:bg-slate-100 cursor-pointer flex items-center justify-between" onclick="selectApptPatient(${p.id}, '${escapeHtml(p.name)}', '${p.code}')">
+                    <div class="p-2 hover:bg-slate-100 cursor-pointer flex items-center justify-between" onclick="selectApptPatient(${p.id}, '${escapeJsAttr(p.name)}', '${escapeJsAttr(p.code)}')">
                         <span class="font-bold text-slate-800">${escapeHtml(p.name)}</span>
                         <span class="text-teal-600 font-semibold">${p.code} • ${p.phone || ''}</span>
                     </div>
@@ -3128,14 +3154,14 @@ async function loadUsers() {
                     </div>
 
                     <div class="flex items-center gap-1.5 flex-shrink-0">
-                        <button onclick="openEditUserModal(${u.id}, '${escapeHtml(u.username)}', '${escapeHtml(u.full_name)}', '${u.role}', ${isActive})" title="Sửa tài khoản / Đổi mật khẩu" class="p-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold">
+                        <button onclick="openEditUserModal(${u.id}, '${escapeJsAttr(u.username)}', '${escapeJsAttr(u.full_name)}', '${escapeJsAttr(u.role)}', ${isActive})" title="Sửa tài khoản / Đổi mật khẩu" class="p-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-xs font-semibold">
                             <i class="fa-solid fa-pen-to-square"></i>
                         </button>
                         ${!isSelf ? `
                             <button onclick="toggleUserLock(${u.id}, ${isActive})" title="${isActive ? 'Khóa tài khoản' : 'Mở khóa tài khoản'}" class="p-1.5 ${isActive ? 'text-amber-600 hover:bg-amber-50' : 'text-emerald-600 hover:bg-emerald-50'} rounded-lg text-xs font-semibold">
                                 <i class="fa-solid ${isActive ? 'fa-lock' : 'fa-lock-open'}"></i>
                             </button>
-                            <button onclick="deleteUserAccount(${u.id}, '${escapeHtml(u.username)}')" title="Xóa tài khoản" class="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg text-xs font-semibold">
+                            <button onclick="deleteUserAccount(${u.id}, '${escapeJsAttr(u.username)}')" title="Xóa tài khoản" class="p-1.5 text-rose-500 hover:bg-rose-50 rounded-lg text-xs font-semibold">
                                 <i class="fa-solid fa-trash"></i>
                             </button>
                         ` : ''}
@@ -3388,8 +3414,10 @@ function populateDentistSelects() {
 }
 
 // ───────── Admin Silent Alerts & Notifications ─────────
+let _checkingAdminAlerts = false;
 async function checkAdminAlerts() {
-    if (!state.user || state.user.role !== 'admin') return;
+    if (!state.user || state.user.role !== 'admin' || _checkingAdminAlerts) return;
+    _checkingAdminAlerts = true;
     try {
         const res = await api('/api/admin/alerts?limit=1');
         const badge = document.getElementById('admin-alert-badge');
@@ -3402,7 +3430,10 @@ async function checkAdminAlerts() {
                 badge.classList.add('hidden');
             }
         }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+        _checkingAdminAlerts = false;
+    }
 }
 
 async function loadAdminAlerts() {
@@ -4376,7 +4407,7 @@ function renderSupplies(items) {
                             <i class="fa-solid fa-pen-to-square text-xs"></i>
                         </button>
                         ${isAdmin ? `
-                            <button type="button" onclick="deleteSupply(${s.id}, '${escapeHtml(s.name)}')"
+                            <button type="button" onclick="deleteSupply(${s.id}, '${escapeJsAttr(s.name)}')"
                                     class="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 transition"
                                     title="Xóa vật tư">
                                 <i class="fa-solid fa-trash-can text-xs"></i>
