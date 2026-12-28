@@ -156,62 +156,19 @@ def drain(pipe):
         pass
 
 def update_qr_and_info(base_dir: str, local_ip: str, tunnel_url: str):
-    desktop_dir = os.path.join(os.path.expanduser("~"), "Desktop")
-
-    # 1. Permanent Render Link QR
-    perm_url = "https://nha-khoa-nibi.onrender.com"
-    qr_perm = qrcode.QRCode(border=1)
-    qr_perm.add_data(perm_url)
-    qr_perm.make(fit=True)
-    qr_perm_img = qr_perm.make_image(fill_color="black", back_color="white")
-    if os.path.exists(desktop_dir):
-        try:
-            qr_perm_img.save(os.path.join(desktop_dir, "Mã_QR_Link_Cố_Định_Online.png"))
-        except Exception:
-            pass
-
-    # 2. Temporary Cloudflare Tunnel QR
-    if tunnel_url:
-        qr = qrcode.QRCode(border=1)
-        qr.add_data(tunnel_url)
-        qr.make(fit=True)
-        qr_img = qr.make_image(fill_color="black", back_color="white")
-        try:
-            qr_img.save(os.path.join(base_dir, "qr_code_dienthoai.png"))
-        except Exception:
-            pass
-        if os.path.exists(desktop_dir):
-            try:
-                qr_img.save(os.path.join(desktop_dir, "Mã_QR_Đăng_Nhập_Điện_Thoại.png"))
-            except Exception:
-                pass
-
-        artifact_qr = r"C:\Users\Thang Pham\.gemini\antigravity\brain\4a3df65e-6d6b-4fc4-8d98-77f6e6d9bb9e\qr_code_dienthoai.png"
-        try:
-            qr_img.save(artifact_qr)
-        except Exception:
-            pass
-
-    # 3. Text Info File
+    """Chỉ lưu thông tin link truy cập gọn gàng trong thư mục cài đặt, không tự tạo ảnh QR hay file rác ngoài Desktop."""
     info_text = (
         "=" * 68 + "\n"
         "🦷 NHA KHOA NIBI - BS. THẮNG (QUẢN LÝ PHÒNG KHÁM)\n"
         "=" * 68 + "\n\n"
-        "⭐ LINK CỐ ĐỊNH VĨNH VIỄN (KHÔNG BAO GIỜ ĐỔI LINK - DÙNG 4G/5G/INTERNET):\n"
-        f"   👉 https://nha-khoa-nibi.onrender.com\n"
-        "   (Khuyên dùng: Lưu link này vào Bookmark điện thoại hoặc quét ảnh\n"
-        "    'Mã_QR_Link_Cố_Định_Online.png' ngoài Desktop, dùng mãi mãi không lo đổi link!)\n\n"
+        "⭐ LINK CỐ ĐỊNH VĨNH VIỄN (DÙNG 4G/5G/INTERNET):\n"
+        "   👉 https://nha-khoa-nibi.onrender.com\n\n"
         "1. KHI Ở PHÒNG KHÁM (CÙNG MẠNG WI-FI PHÒNG KHÁM):\n"
-        f"   👉 Link điện thoại / máy tính khác: http://{local_ip}:8000\n"
-        "   (Link này CỐ ĐỊNH, kết nối siêu nhanh trong mạng Wi-Fi phòng)\n\n"
+        f"   👉 Link điện thoại / máy tính khác: http://{local_ip}:8000\n\n"
         "2. LINK DỰ PHÒNG CLOUDFLARE HÔM NAY:\n"
-        f"   👉 Link từ xa hôm nay: {tunnel_url or 'Đang kết nối...'}\n"
-        "   (Hoặc quét ảnh 'Mã_QR_Đăng_Nhập_Điện_Thoại.png' ngoài màn hình Desktop)\n\n"
+        f"   👉 Link từ xa hôm nay: {tunnel_url or 'Đang kết nối...'}\n\n"
         "3. TRÊN MÁY TÍNH NÀY:\n"
-        "   👉 Mở trình duyệt vào: http://127.0.0.1:8000 hoặc http://localhost:8000\n\n"
-        "4. THÔNG TIN ĐĂNG NHẬP:\n"
-        "   🔑 Mật khẩu Admin: 123456\n"
-        "   🛡️  Mã PIN nhân viên sửa đổi hồ sơ: 0000\n"
+        "   👉 Mở trình duyệt vào: http://127.0.0.1:8000 hoặc http://localhost:8000\n"
         "=" * 68 + "\n"
     )
 
@@ -221,13 +178,6 @@ def update_qr_and_info(base_dir: str, local_ip: str, tunnel_url: str):
             f.write(info_text)
     except Exception:
         pass
-
-    if os.path.exists(desktop_dir):
-        try:
-            with open(os.path.join(desktop_dir, "LINK_TRUY_CAP_DIEN_THOAI.txt"), "w", encoding="utf-8") as f:
-                f.write(info_text)
-        except Exception:
-            pass
 
 def main():
     base_dir = os.path.dirname(os.path.abspath(__file__))
