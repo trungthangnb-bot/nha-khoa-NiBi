@@ -85,10 +85,15 @@ def install_desk(app, db, current_user):
                 total=conn.execute('SELECT COUNT(*) FROM patients').fetchone()[0]
                 rows=conn.execute(columns+' ORDER BY last_visit IS NULL,last_visit DESC,p.id DESC LIMIT ? OFFSET ?',[limit,offset]).fetchall()
             else:
-                # Turso connections do not expose SQLite create_function. Filter
-                # names within the authenticated service, never in the public browser.
+                # Lọc sơ bộ trực tiếp bằng SQL (search_text) để không tải toàn bảng từ Turso mỗi lần gõ
+                like_sql = ' AND '.join('search_text LIKE ?' for _ in terms[:6])
+                like_params = [f'%{t}%' for t in terms[:6]]
+                candidates = conn.execute(
+                    f'SELECT id, name FROM patients WHERE {like_sql} LIMIT 200',
+                    like_params,
+                ).fetchall()
                 matches=[]
-                for row in conn.execute('SELECT id,name FROM patients').fetchall():
+                for row in candidates:
                     n=fold(row['name'])
                     words=n.split()
                     if not all(any(word.startswith(term) for word in words) for term in terms):

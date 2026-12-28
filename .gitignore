@@ -13,3 +13,11 @@ turso_config.json
 data/backups/
 LINK_TRUY_CAP_DIEN_THOAI.txt
 qr_code_dienthoai.png
+app/lan_desk_tls/
+app/lan_named_tls/
+_archive_deck_bak/
+*.pem
+*.cer
+*.mobileconfig
+*.bak
+*.pending*

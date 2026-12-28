@@ -243,26 +243,56 @@ class TursoCursor:
         return iter(self._rows)
 
 
+def _reset_turso_client():
+    global _turso_client
+    old = _turso_client
+    _turso_client = None
+    if old is not None:
+        try:
+            old.close()
+        except Exception:
+            pass
+    return get_turso_client()
+
+
+def _is_transient_turso_error(exc: Exception) -> bool:
+    name = type(exc).__name__.lower()
+    msg = str(exc).lower()
+    if any(k in name for k in ("clientoserror", "serverdisconnected", "connection", "timeout", "oserror")):
+        return True
+    return any(k in msg for k in ("1236", "connection", "closed", "aborted", "reset by peer", "timed out", "eof"))
+
+
 class TursoConnection:
     def __init__(self, client):
         self._client = client
 
+    def _call(self, fn):
+        try:
+            return fn(self._client)
+        except Exception as exc:
+            if not _is_transient_turso_error(exc):
+                raise
+            self._client = _reset_turso_client()
+            return fn(self._client)
+
     def execute(self, sql, params=None):
         if params is None:
-            res = self._client.execute(sql)
+            res = self._call(lambda c: c.execute(sql))
         else:
-            res = self._client.execute(sql, list(params))
+            p_list = list(params)
+            res = self._call(lambda c: c.execute(sql, p_list))
         return TursoCursor(res)
 
     def executemany(self, sql, seq_of_params):
         stmts = [libsql_client.Statement(sql, list(p)) for p in seq_of_params]
-        res_list = self._client.batch(stmts)
+        res_list = self._call(lambda c: c.batch(stmts))
         return TursoCursor(res_list[-1] if res_list else None)
 
     def executescript(self, script):
         stmts = [s.strip() for s in script.split(";") if s.strip()]
         if stmts:
-            self._client.batch(stmts)
+            self._call(lambda c: c.batch(stmts))
 
     def execute_batch(self, statements):
         """Execute a list of (sql, params) atomically in one Turso batch transaction."""
@@ -272,7 +302,7 @@ class TursoConnection:
             libsql_client.Statement(sql, list(params) if params is not None else [])
             for sql, params in statements
         ]
-        res_list = self._client.batch(stmts)
+        res_list = self._call(lambda c: c.batch(stmts))
         return [TursoCursor(r) for r in res_list]
 
     def commit(self):
