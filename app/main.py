@@ -689,76 +689,127 @@ def find_duplicate_patients(conn):
             continue
         groups_by_name.setdefault(norm_name, []).append(p)
 
+    def _norm_phone(val):
+        digits = re.sub(r"\D", "", val or "")
+        return digits if len(digits) >= 7 else ""
+
+    def _norm_addr(val):
+        s = re.sub(r"\s+", " ", strip_accents(val or "").strip().lower())
+        return s if len(s) >= 3 else ""
+
+    def _addr_match(a1, a2):
+        return bool(a1 and a2 and (a1 == a2 or a1 in a2 or a2 in a1))
+
+    def _should_link(m1, m2):
+        p1, p2 = _norm_phone(m1.get("phone")), _norm_phone(m2.get("phone"))
+        y1, y2 = m1.get("yob"), m2.get("yob")
+        a1, a2 = _norm_addr(m1.get("address")), _norm_addr(m2.get("address"))
+
+        # 1. Cùng SĐT, cùng Năm sinh, hoặc cùng Địa chỉ -> đưa vào nhóm rà soát
+        if (p1 and p2 and p1 == p2) or (y1 and y2 and y1 == y2) or _addr_match(a1, a2):
+            return True
+
+        # 2. Một trong hai hồ sơ không có thông tin đối soát (hoặc không có trường chung nào để so) -> đưa vào rà soát
+        if not (p1 or y1 or a1) or not (p2 or y2 or a2):
+            return True
+        has_comparable = bool((p1 and p2) or (y1 and y2) or (a1 and a2))
+        if not has_comparable:
+            return True
+
+        # 3. Đã có thông tin đối soát nhưng khác Năm sinh, khác Địa chỉ và khác SĐT -> loại bỏ
+        return False
+
     candidate_groups = []
     gid = 1
-    for norm_name, members in groups_by_name.items():
-        if len(members) <= 1:
+    for norm_name, all_members in groups_by_name.items():
+        if len(all_members) <= 1:
             continue
 
-        phones = [re.sub(r"\D", "", m.get("phone") or "") for m in members]
-        phones_valid = [ph for ph in phones if len(ph) >= 7]
-        phone_match = len(phones_valid) > 1 and len(phones_valid) != len(set(phones_valid))
+        # Tách thành từng cụm liên thông theo quy tắc _should_link để loại hẳn người trùng tên nhưng khác thông tin
+        n = len(all_members)
+        visited = [False] * n
+        subgroups = []
+        for i in range(n):
+            if visited[i]:
+                continue
+            stack = [i]
+            visited[i] = True
+            comp = []
+            while stack:
+                u = stack.pop()
+                comp.append(all_members[u])
+                for v in range(n):
+                    if not visited[v] and _should_link(all_members[u], all_members[v]):
+                        visited[v] = True
+                        stack.append(v)
+            if len(comp) > 1:
+                comp.sort(key=lambda x: x["id"])
+                subgroups.append(comp)
 
-        yobs = [m.get("yob") for m in members if m.get("yob")]
-        yob_match = len(yobs) > 1 and len(yobs) != len(set(yobs))
-        common_yob = None
-        if yob_match:
-            for y in yobs:
-                if yobs.count(y) > 1:
-                    common_yob = y
-                    break
+        for members in subgroups:
+            phones_valid = [_norm_phone(m.get("phone")) for m in members]
+            phones_valid = [ph for ph in phones_valid if ph]
+            phone_match = len(phones_valid) > 1 and len(phones_valid) != len(set(phones_valid))
 
-        addresses = [re.sub(r"\s+", " ", strip_accents(m.get("address") or "").strip().lower()) for m in members]
-        addresses_valid = [a for a in addresses if len(a) >= 3]
-        address_match = False
-        if len(addresses_valid) > 1:
-            for i in range(len(addresses_valid)):
-                for j in range(i + 1, len(addresses_valid)):
-                    a1, a2 = addresses_valid[i], addresses_valid[j]
-                    if a1 == a2 or a1 in a2 or a2 in a1:
-                        address_match = True
+            yobs = [m.get("yob") for m in members if m.get("yob")]
+            yob_match = len(yobs) > 1 and len(yobs) != len(set(yobs))
+            common_yob = None
+            if yob_match:
+                for y in yobs:
+                    if yobs.count(y) > 1:
+                        common_yob = y
                         break
-                if address_match:
-                    break
 
-        if phone_match:
-            match_level = "high"
-            match_reason = "Trùng Họ tên & Số điện thoại"
-        elif yob_match and address_match:
-            match_level = "high"
-            match_reason = f"Trùng Họ tên, Năm sinh ({common_yob}) & Địa chỉ"
-        elif yob_match:
-            match_level = "medium"
-            match_reason = f"Trùng Họ tên & Năm sinh ({common_yob})"
-        elif address_match:
-            match_level = "medium"
-            match_reason = "Trùng Họ tên & Địa chỉ"
-        else:
-            match_level = "low"
-            match_reason = "Chỉ trùng Họ tên (Năm sinh/Địa chỉ khác hoặc chưa rõ)"
+            addresses_valid = [_norm_addr(m.get("address")) for m in members]
+            addresses_valid = [a for a in addresses_valid if a]
+            address_match = False
+            if len(addresses_valid) > 1:
+                for i in range(len(addresses_valid)):
+                    for j in range(i + 1, len(addresses_valid)):
+                        if _addr_match(addresses_valid[i], addresses_valid[j]):
+                            address_match = True
+                            break
+                    if address_match:
+                        break
 
-        # Suggest target: most treatments, then has phone, then has yob, then oldest ID
-        def target_rank(item):
-            return (
-                -item["treatments_count"],
-                0 if item.get("phone") else 1,
-                0 if item.get("yob") else 1,
-                item["id"],
-            )
+            if phone_match:
+                match_level = "high"
+                match_reason = "Trùng Họ tên & Số điện thoại"
+            elif yob_match and address_match:
+                match_level = "high"
+                match_reason = f"Trùng Họ tên, Năm sinh ({common_yob}) & Địa chỉ"
+            elif yob_match:
+                match_level = "medium"
+                match_reason = f"Trùng Họ tên & Năm sinh ({common_yob})"
+            elif address_match:
+                match_level = "medium"
+                match_reason = "Trùng Họ tên & Địa chỉ"
+            else:
+                match_level = "low"
+                match_reason = "Trùng Họ tên — Thiếu thông tin đối soát (chưa nhập đủ năm sinh/SĐT/địa chỉ)"
 
-        sorted_members = sorted(members, key=target_rank)
-        suggested_target_id = sorted_members[0]["id"]
+            # Suggest target: most treatments, then has phone, then has yob, then oldest ID
+            def target_rank(item):
+                return (
+                    -item["treatments_count"],
+                    0 if item.get("phone") else 1,
+                    0 if item.get("yob") else 1,
+                    item["id"],
+                )
 
-        candidate_groups.append({
-            "group_id": gid,
-            "name": members[0]["name"],
-            "norm_name": norm_name,
-            "match_level": match_level,
-            "match_reason": match_reason,
-            "suggested_target_id": suggested_target_id,
-            "patients": members,
-        })
-        gid += 1
+            sorted_members = sorted(members, key=target_rank)
+            suggested_target_id = sorted_members[0]["id"]
+
+            candidate_groups.append({
+                "group_id": gid,
+                "name": members[0]["name"],
+                "norm_name": norm_name,
+                "match_level": match_level,
+                "match_reason": match_reason,
+                "suggested_target_id": suggested_target_id,
+                "patients": members,
+            })
+            gid += 1
 
     level_order = {"high": 0, "medium": 1, "low": 2}
     candidate_groups.sort(key=lambda g: (level_order.get(g["match_level"], 9), -len(g["patients"]), g["norm_name"]))
