@@ -705,19 +705,20 @@ def find_duplicate_patients(conn):
         y1, y2 = m1.get("yob"), m2.get("yob")
         a1, a2 = _norm_addr(m1.get("address")), _norm_addr(m2.get("address"))
 
-        # 1. Cùng SĐT, cùng Năm sinh, hoặc cùng Địa chỉ -> đưa vào nhóm rà soát
-        if (p1 and p2 and p1 == p2) or (y1 and y2 and y1 == y2) or _addr_match(a1, a2):
-            return True
+        # 1. Nếu cả 2 đã có Năm sinh mà KHÁC nhau -> mặc định KHÔNG trùng
+        if y1 and y2 and y1 != y2:
+            return False
 
-        # 2. Một trong hai hồ sơ không có thông tin đối soát (hoặc không có trường chung nào để so) -> đưa vào rà soát
-        if not (p1 or y1 or a1) or not (p2 or y2 or a2):
-            return True
-        has_comparable = bool((p1 and p2) or (y1 and y2) or (a1 and a2))
-        if not has_comparable:
-            return True
+        # 2. Nếu cả 2 đã có Địa chỉ mà KHÁC nhau -> mặc định KHÔNG trùng
+        if a1 and a2 and not _addr_match(a1, a2):
+            return False
 
-        # 3. Đã có thông tin đối soát nhưng khác Năm sinh, khác Địa chỉ và khác SĐT -> loại bỏ
-        return False
+        # 3. Nếu cả 2 đã có Số điện thoại mà KHÁC nhau -> mặc định KHÔNG trùng
+        if p1 and p2 and p1 != p2:
+            return False
+
+        # 4. Không có mâu thuẫn nào (trùng năm sinh/địa chỉ/SĐT hoặc thiếu thông tin đối soát) -> đưa vào nhóm rà soát
+        return True
 
     candidate_groups = []
     gid = 1
@@ -725,23 +726,19 @@ def find_duplicate_patients(conn):
         if len(all_members) <= 1:
             continue
 
-        # Tách thành từng cụm liên thông theo quy tắc _should_link để loại hẳn người trùng tên nhưng khác thông tin
+        # Gom thành từng cụm tương thích hoàn toàn (không có cặp nào trong nhóm mâu thuẫn năm sinh/địa chỉ/SĐT)
         n = len(all_members)
         visited = [False] * n
         subgroups = []
         for i in range(n):
             if visited[i]:
                 continue
-            stack = [i]
+            comp = [all_members[i]]
             visited[i] = True
-            comp = []
-            while stack:
-                u = stack.pop()
-                comp.append(all_members[u])
-                for v in range(n):
-                    if not visited[v] and _should_link(all_members[u], all_members[v]):
-                        visited[v] = True
-                        stack.append(v)
+            for j in range(i + 1, n):
+                if not visited[j] and all(_should_link(existing, all_members[j]) for existing in comp):
+                    comp.append(all_members[j])
+                    visited[j] = True
             if len(comp) > 1:
                 comp.sort(key=lambda x: x["id"])
                 subgroups.append(comp)
