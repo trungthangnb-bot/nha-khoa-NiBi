@@ -8,7 +8,7 @@ const state = {
     token: localStorage.getItem('nibi_token') || '',
     user: null,
     meta: { branches: [], categories: [], methods: [], statuses: [], dentists: [] },
-    activeTab: 'dashboard',
+    activeTab: 'appointments',
     branchFilter: '',
     searchDebounce: null,
     patients: { items: [], total: 0, limit: 50, offset: 0 },
@@ -546,9 +546,13 @@ async function onAuthenticated() {
     const tDateInput = document.getElementById('pm-t-date');
     if (tDateInput) tDateInput.value = today;
 
-    // Load initial tab: Staff NEVER sees dashboard or admin hub, always lands on patients
-    const initialTab = isAdmin ? (state.activeTab || 'dashboard') : 'patients';
-    await switchTab(initialTab);
+    // Mỗi khi mở app: tự động mở sẵn bảng Lịch hẹn & Tái khám ở tab "Hôm nay"
+    currentApptFilter = 'today';
+    await switchTab('appointments');
+    // Tải ngầm số liệu huy hiệu (công nợ, cảnh báo) cho Admin nếu cần
+    if (isAdmin) {
+        loadDashboard().catch(() => {});
+    }
 }
 
 // ==================== TAB NAVIGATION ====================
@@ -625,7 +629,7 @@ async function switchTab(tab) {
     if (tab === 'dashboard') await loadDashboard();
     else if (tab === 'patients') await loadPatients(0);
     else if (tab === 'debts') await loadDebts();
-    else if (tab === 'appointments') await filterAppointments(currentApptFilter || 'month');
+    else if (tab === 'appointments') await filterAppointments(currentApptFilter || 'today');
     else if (tab === 'admin-hub') await loadAdminHub();
     else if (tab === 'supplies') await loadSupplies();
 }
@@ -2397,10 +2401,10 @@ function updateCategoryRecallHint(cat, targetId) {
 }
 
 // ==================== APPOINTMENTS TAB ====================
-let currentApptFilter = 'month';
+let currentApptFilter = 'today';
 
 async function filterAppointments(when) {
-    currentApptFilter = when || 'month';
+    currentApptFilter = when || 'today';
     document.querySelectorAll('.appt-filter-btn').forEach(btn => {
         if (btn.getAttribute('data-appt-filter') === currentApptFilter) {
             btn.className = 'appt-filter-btn px-3 py-1.5 rounded-xl text-xs font-bold bg-teal-600 text-white shadow-sm transition flex items-center gap-1';
