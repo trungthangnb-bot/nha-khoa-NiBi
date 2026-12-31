@@ -459,6 +459,8 @@ class TreatmentIn(BaseModel):
     paid: int = Field(default=0, ge=0, le=20_000_000_000)
     method: str = "Tiền mặt"
     next_date: Optional[str] = None
+    force: bool = False
+    request_key: Optional[str] = Field(default=None, max_length=64)
 
 
 class PatientIn(BaseModel):
@@ -993,13 +995,93 @@ def batch_merge_patients(data: BatchMergeIn, user=Depends(admin_only)):
 
 
 # ───────────────────────── treatments & payments ─────────────────────────
+import threading
+_treat_req_lock = threading.Lock()
+_recent_treat_keys: dict[str, tuple[float, int]] = {}
+
+
+def _norm_treat_text(s: Optional[str]) -> str:
+    return re.sub(r"\s+", " ", strip_accents(clean(s or "")).strip().lower())
+
+
 @app.post("/api/patients/{pid}/treatments")
 def add_treatment(pid: int, data: TreatmentIn, user=Depends(current_user)):
+    # 1. Chống bấm đúp / gửi lặp trong cùng 1 phiên modal (idempotency theo request_key trong 120 giây)
+    now_ts = time.time()
+    req_key = (data.request_key or "").strip()
+    if req_key:
+        with _treat_req_lock:
+            # Dọn khóa cũ quá 120s
+            expired = [k for k, (ts, _) in _recent_treat_keys.items() if now_ts - ts > 120]
+            for k in expired:
+                _recent_treat_keys.pop(k, None)
+            if req_key in _recent_treat_keys:
+                _, existing_tid = _recent_treat_keys[req_key]
+                return {"id": existing_tid, "deduplicated": True}
+
+    v_date = vdate(data.visit_date, "Ngày khám")
+    norm_proc = _norm_treat_text(data.procedure)
+    norm_tooth = _norm_treat_text(data.tooth)
+    norm_notes = _norm_treat_text(data.notes)
+
     with db() as conn:
         p = conn.execute("SELECT id,name,branch FROM patients WHERE id=?", (pid,)).fetchone()
         if not p:
             raise HTTPException(404, "Không tìm thấy bệnh nhân")
+
+        # 2. Kiểm tra các đợt điều trị gần đây của bệnh nhân để chống bấm đúp & cảnh báo trùng nội dung
+        recent_rows = conn.execute(
+            "SELECT id, visit_date, category, procedure, tooth, cost, notes, created_at, "
+            "CAST((julianday('now','localtime') - julianday(created_at)) * 86400 AS INTEGER) AS age_sec "
+            "FROM treatments WHERE patient_id=? ORDER BY id DESC LIMIT 25",
+            (pid,),
+        ).fetchall()
+
+        exact_match = None
+        for r in recent_rows:
+            same_date = (r["visit_date"] or "") == (v_date or "")
+            same_cat = (r["category"] or "") == (data.category or "")
+            same_proc = _norm_treat_text(r["procedure"]) == norm_proc
+            same_tooth = _norm_treat_text(r["tooth"]) == norm_tooth
+            same_cost = int(r["cost"] or 0) == int(data.cost or 0)
+            same_notes = _norm_treat_text(r["notes"]) == norm_notes
+            if same_date and same_cat and same_proc and same_tooth and same_cost and same_notes:
+                exact_match = dict(r)
+                break
+
+        if exact_match:
+            age_sec = exact_match.get("age_sec")
+            # Nếu mới tạo trong vòng 20 giây -> coi là lỡ bấm đúp, trả về bản đã lưu (chỉ lưu 1 lần duy nhất!)
+            if age_sec is not None and 0 <= age_sec <= 20 and not data.force:
+                if req_key:
+                    with _treat_req_lock:
+                        _recent_treat_keys[req_key] = (now_ts, exact_match["id"])
+                return {"id": exact_match["id"], "deduplicated": True}
+
+            # Nếu trùng toàn bộ nội dung với đợt đã có trước đó -> báo 409 để hiện bong bóng cảnh báo cho bác sĩ xác nhận
+            if not data.force:
+                raise HTTPException(
+                    409,
+                    {
+                        "code": "duplicate_treatment",
+                        "message": "Bệnh nhân đã có đợt điều trị trùng toàn bộ nội dung này",
+                        "existing": {
+                            "id": exact_match["id"],
+                            "visit_date": exact_match["visit_date"],
+                            "category": exact_match["category"],
+                            "procedure": exact_match["procedure"],
+                            "tooth": exact_match["tooth"],
+                            "cost": exact_match["cost"],
+                            "notes": exact_match["notes"],
+                        },
+                    },
+                )
+
         tid = insert_treatment(conn, user, pid, p["name"], p["branch"], data)
+
+    if req_key:
+        with _treat_req_lock:
+            _recent_treat_keys[req_key] = (now_ts, tid)
     return {"id": tid}
 
 

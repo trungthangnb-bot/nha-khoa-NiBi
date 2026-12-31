@@ -152,8 +152,12 @@ async function api(path, options = {}) {
         }
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) {
-            const err = data.detail || data.message || `Lỗi hệ thống (${resp.status})`;
-            throw new Error(typeof err === 'string' ? err : JSON.stringify(err));
+            const detail = data.detail || data.message || `Lỗi hệ thống (${resp.status})`;
+            const msg = typeof detail === 'string' ? detail : (detail.message || JSON.stringify(detail));
+            const errorObj = new Error(msg);
+            errorObj.status = resp.status;
+            errorObj.detail = detail;
+            throw errorObj;
         }
         return data;
     } catch (e) {
@@ -1940,11 +1944,42 @@ function deleteCurrentPatient() {
 }
 
 // ==================== TREATMENT CRUD ====================
+let isSavingTreatment = false;
+let currentTreatmentRequestKey = '';
+
+function hideTreatmentDuplicateBubble() {
+    const b = document.getElementById('tm-dup-bubble');
+    if (b) b.classList.add('hidden');
+}
+
+function showTreatmentDuplicateBubble(existing) {
+    const b = document.getElementById('tm-dup-bubble');
+    const detailEl = document.getElementById('tm-dup-bubble-detail');
+    if (!b || !detailEl) return;
+    const parts = [
+        existing.visit_date ? `Ngày <b>${escapeHtml(existing.visit_date)}</b>` : '',
+        existing.procedure ? `Thủ thuật: <b>${escapeHtml(existing.procedure)}</b>` : '',
+        existing.tooth ? `Răng: <b>${escapeHtml(existing.tooth)}</b>` : '',
+        `Chi phí: <b>${formatVND(existing.cost || 0)}</b>`
+    ].filter(Boolean);
+    detailEl.innerHTML = parts.join(' • ') + '<br>Nếu bạn chỉ lỡ bấm nhầm, hãy chọn <b>Không lưu trùng</b>.';
+    b.classList.remove('hidden');
+    b.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
 function openAddTreatmentModal() {
     if (!state.currentPatient) return;
     const modal = document.getElementById('treatment-modal');
     const form = document.getElementById('treatment-form');
     form.reset();
+    isSavingTreatment = false;
+    currentTreatmentRequestKey = `tm_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+    hideTreatmentDuplicateBubble();
+    const saveBtn = document.getElementById('btn-save-treatment');
+    if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.innerHTML = '<i class="fa-solid fa-floppy-disk mr-1"></i><span>Lưu đợt điều trị</span>';
+    }
 
     document.getElementById('treatment-modal-title').textContent = `Thêm Đợt Điều Trị: ${state.currentPatient.patient.name}`;
     document.getElementById('tm-id').value = '';
@@ -2001,11 +2036,16 @@ function openEditTreatmentModal(tid) {
 }
 
 function closeTreatmentModal() {
+    isSavingTreatment = false;
+    hideTreatmentDuplicateBubble();
     const modal = document.getElementById('treatment-modal');
     if (modal) modal.classList.add('hidden');
 }
 
-async function submitTreatmentForm() {
+async function submitTreatmentForm(forceDuplicate = false) {
+    // Chống bấm đúp / nhấn liên tiếp nhiều lần
+    if (isSavingTreatment) return;
+
     const tid = document.getElementById('tm-id').value;
     const pid = document.getElementById('tm-patient-id').value;
     const proc = document.getElementById('tm-procedure').value.trim();
@@ -2017,6 +2057,22 @@ async function submitTreatmentForm() {
 
     const cost = parseVND(document.getElementById('tm-cost').value);
     const isEdit = Boolean(tid);
+    const saveBtn = document.getElementById('btn-save-treatment');
+
+    const lockSaveBtn = () => {
+        isSavingTreatment = true;
+        if (saveBtn) {
+            saveBtn.disabled = true;
+            saveBtn.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i><span>Đang lưu...</span>';
+        }
+    };
+    const unlockSaveBtn = () => {
+        isSavingTreatment = false;
+        if (saveBtn) {
+            saveBtn.disabled = false;
+            saveBtn.innerHTML = '<i class="fa-solid fa-floppy-disk mr-1"></i><span>Lưu đợt điều trị</span>';
+        }
+    };
 
     if (isEdit) {
         const payload = {
@@ -2032,6 +2088,8 @@ async function submitTreatmentForm() {
         };
 
         requestPin(async (pin) => {
+            if (isSavingTreatment) return;
+            lockSaveBtn();
             try {
                 payload.pin = pin;
                 await api(`/api/treatments/${tid}`, { method: 'PUT', body: payload });
@@ -2043,6 +2101,8 @@ async function submitTreatmentForm() {
                 }
             } catch (e) {
                 showToast(e.message, 'error');
+            } finally {
+                unlockSaveBtn();
             }
         }, 'Nhập PIN nhân viên (0000) để lưu thay đổi đợt điều trị:');
     } else {
@@ -2052,30 +2112,66 @@ async function submitTreatmentForm() {
             return;
         }
 
+        const visitDate = document.getElementById('tm-date').value || null;
+        const category = document.getElementById('tm-category').value;
+        const tooth = document.getElementById('tm-tooth').value.trim();
+        const notes = document.getElementById('tm-notes').value.trim();
+
+        // Kiểm tra nhanh trùng toàn bộ nội dung với các đợt đã có của bệnh nhân (nếu chưa bấm xác nhận vẫn lưu)
+        if (!forceDuplicate && state.currentPatient && Array.isArray(state.currentPatient.treatments)) {
+            const normProc = normalizeViName(proc);
+            const normTooth = normalizeViName(tooth);
+            const normNotes = normalizeViName(notes);
+            const dup = state.currentPatient.treatments.find(t =>
+                (t.visit_date || '') === (visitDate || '') &&
+                (t.category || '') === (category || '') &&
+                normalizeViName(t.procedure || '') === normProc &&
+                normalizeViName(t.tooth || '') === normTooth &&
+                Number(t.cost || 0) === Number(cost || 0) &&
+                normalizeViName(t.notes || '') === normNotes
+            );
+            if (dup) {
+                showTreatmentDuplicateBubble(dup);
+                showToast('Đợt điều trị trùng hoàn toàn nội dung đã có — Vui lòng kiểm tra cảnh báo!', 'warning');
+                return;
+            }
+        }
+
         const payload = {
-            visit_date: document.getElementById('tm-date').value || null,
+            visit_date: visitDate,
             branch: document.getElementById('tm-branch').value,
-            category: document.getElementById('tm-category').value,
+            category: category,
             dentist: document.getElementById('tm-dentist').value.trim() || 'Thắng',
             procedure: proc,
-            tooth: document.getElementById('tm-tooth').value.trim(),
+            tooth: tooth,
             cost: cost,
-            notes: document.getElementById('tm-notes').value.trim(),
+            notes: notes,
             paid: paid,
             method: document.getElementById('tm-method').value,
-            next_date: document.getElementById('tm-next-date').value || null
+            next_date: document.getElementById('tm-next-date').value || null,
+            force: Boolean(forceDuplicate),
+            request_key: forceDuplicate ? `tm_force_${Date.now()}_${Math.random().toString(36).slice(2, 8)}` : currentTreatmentRequestKey
         };
 
+        hideTreatmentDuplicateBubble();
+        lockSaveBtn();
         try {
-            await api(`/api/patients/${pid}/treatments`, { method: 'POST', body: payload });
-            showToast('Đã thêm đợt điều trị mới', 'success');
+            const res = await api(`/api/patients/${pid}/treatments`, { method: 'POST', body: payload });
+            showToast(res && res.deduplicated ? 'Đã lưu đợt điều trị (tự chặn thao tác bấm lặp)' : 'Đã thêm đợt điều trị mới', 'success');
             closeTreatmentModal();
             await openPatientDetail(pid);
             if (state.user && state.user.role === 'admin') {
                 loadDashboard().catch(console.error);
             }
         } catch (e) {
-            showToast(e.message, 'error');
+            if (e.status === 409 && e.detail && e.detail.existing) {
+                showTreatmentDuplicateBubble(e.detail.existing);
+                showToast('Phát hiện đợt điều trị trùng nội dung đã lưu!', 'warning');
+            } else {
+                showToast(e.message, 'error');
+            }
+        } finally {
+            unlockSaveBtn();
         }
     }
 }

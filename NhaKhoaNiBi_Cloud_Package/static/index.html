@@ -1768,13 +1768,37 @@
                               class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-slate-800 text-xs font-medium"
                               placeholder="Chi tiết vật liệu, tình trạng men răng..."></textarea>
                 </div>
+
+                <!-- Bong bóng cảnh báo trùng toàn bộ nội dung đợt điều trị -->
+                <div id="tm-dup-bubble" class="hidden bg-amber-50 border-2 border-amber-400 rounded-2xl p-3.5 shadow-lg ring-4 ring-amber-100/80 space-y-2.5">
+                    <div class="flex items-start gap-2.5">
+                        <span class="w-7 h-7 rounded-full bg-amber-500 text-white flex items-center justify-center text-xs flex-shrink-0 mt-0.5 animate-pulse">
+                            <i class="fa-solid fa-triangle-exclamation"></i>
+                        </span>
+                        <div class="min-w-0 flex-1">
+                            <p class="text-xs font-extrabold text-amber-900">Cảnh báo: Đợt điều trị này trùng hoàn toàn nội dung đã lưu!</p>
+                            <p id="tm-dup-bubble-detail" class="text-[11px] text-amber-800 mt-0.5 leading-relaxed"></p>
+                        </div>
+                    </div>
+                    <div class="flex items-center justify-end gap-2 pt-1 border-t border-amber-200/80">
+                        <button type="button" onclick="hideTreatmentDuplicateBubble()"
+                                class="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl text-xs font-bold transition">
+                            Không lưu trùng
+                        </button>
+                        <button type="button" onclick="submitTreatmentForm(true)"
+                                class="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold shadow-sm transition flex items-center gap-1">
+                            <i class="fa-solid fa-check"></i>
+                            <span>Vẫn lưu thành đợt mới</span>
+                        </button>
+                    </div>
+                </div>
             </form>
 
             <div class="bg-slate-50 border-t border-slate-200 px-5 py-3.5 flex items-center justify-end gap-2.5 flex-shrink-0">
                 <button type="button" onclick="closeTreatmentModal()" class="px-4 py-2 bg-slate-200 hover:bg-slate-300 text-slate-700 font-semibold rounded-xl text-xs transition">
                     Hủy bỏ
                 </button>
-                <button type="button" onclick="submitTreatmentForm()" class="px-5 py-2.5 bg-teal-600 hover:bg-teal-700 text-white font-bold rounded-xl text-xs shadow-md transition">
+                <button type="button" id="btn-save-treatment" onclick="submitTreatmentForm()" class="px-5 py-2.5 bg-teal-600 hover:bg-teal-700 disabled:opacity-60 disabled:cursor-not-allowed text-white font-bold rounded-xl text-xs shadow-md transition">
                     <i class="fa-solid fa-floppy-disk mr-1"></i>
                     <span>Lưu đợt điều trị</span>
                 </button>
@@ -3014,6 +3038,6 @@
     <div id="toast-container" class="fixed bottom-20 md:bottom-6 right-4 z-50 flex flex-col gap-2 pointer-events-none max-w-sm"></div>
 
     <!-- App JavaScript -->
-    <script src="/static/app.js?v=ai3.1-name-search"></script>
+    <script src="/static/app.js?v=ai3.2-anti-dup-treat"></script>
 </body>
 </html>
