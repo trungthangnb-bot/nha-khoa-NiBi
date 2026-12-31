@@ -362,6 +362,54 @@ TP_CTE = """WITH tp AS (
 )"""
 
 
+def vietnamese_name_search_rank(full_name: str, query: str) -> int:
+    """Xếp hạng tìm kiếm bệnh nhân tiếng Việt: ưu tiên TÊN (từ cuối) -> TÊN ĐỆM -> HỌ (từ đầu) -> khác."""
+    norm_name = re.sub(r"\s+", " ", strip_accents(full_name or "").strip().lower())
+    norm_q = re.sub(r"\s+", " ", strip_accents(query or "").strip().lower())
+    if not norm_name or not norm_q:
+        return 99
+    words = norm_name.split()
+    q_terms = norm_q.split()
+    given = words[-1]
+    surname = words[0]
+    middle = words[1:-1]
+
+    if len(q_terms) == 1:
+        t = q_terms[0]
+        if given == t:
+            return 0
+        if given.startswith(t):
+            return 1
+        if t in middle:
+            return 2
+        if any(w.startswith(t) for w in middle):
+            return 3
+        if surname == t:
+            return 4
+        if surname.startswith(t):
+            return 5
+        if t in norm_name:
+            return 6
+        return 7
+
+    # Từ khóa nhiều từ (VD: "văn thắng", "nguyễn thắng", "thắng nguyễn")
+    if norm_name == norm_q:
+        return 0
+    if norm_name.endswith(" " + norm_q):
+        return 1
+    if given in q_terms and all(any(w.startswith(qt) for w in words) for qt in q_terms):
+        return 2
+    if any(given.startswith(qt) for qt in q_terms) and all(any(w.startswith(qt) for w in words) for qt in q_terms):
+        return 3
+    if any(any(m.startswith(qt) for m in middle) for qt in q_terms):
+        return 4
+    if any(surname.startswith(qt) for qt in q_terms):
+        return 5
+    if norm_q in norm_name:
+        return 6
+    return 7
+
+
 @app.get("/api/patients")
 def list_patients(q: str = "", branch: str = "", only_debt: bool = False, limit: int = 60, offset: int = 0,
                   user=Depends(current_user)):
@@ -378,6 +426,20 @@ def list_patients(q: str = "", branch: str = "", only_debt: bool = False, limit:
                COALESCE(SUM(MAX(tp.cost-tp.paid,0)),0) AS debt, MAX(tp.visit_date) AS last_visit
         FROM patients p LEFT JOIN tp ON tp.patient_id=p.id {where} GROUP BY p.id {having}"""
     with db() as conn:
+        if q.strip():
+            all_rows = conn.execute(inner, params).fetchall()
+            total = len(all_rows)
+            items = [patient_dict(r) for r in all_rows]
+            # Ưu tiên xếp hạng: Tên bệnh nhân -> Tên đệm -> Họ -> Khám gần nhất
+            items.sort(
+                key=lambda item: (
+                    vietnamese_name_search_rank(item.get("name") or "", q),
+                    0 if item.get("last_visit") else 1,
+                    "" if not item.get("last_visit") else "".join(chr(255 - ord(c)) for c in str(item["last_visit"])),
+                    -int(item["id"]),
+                )
+            )
+            return {"items": items[offset:offset + limit], "total": total}
         total = conn.execute(f"SELECT COUNT(*) FROM ({inner})", params).fetchone()[0]
         rows = conn.execute(
             f"{inner} ORDER BY MAX(tp.visit_date) IS NULL, MAX(tp.visit_date) DESC, p.id DESC LIMIT ? OFFSET ?",
@@ -564,27 +626,31 @@ def load_patient_detail(conn, pid):
 
 @app.get("/api/patients/check-duplicate")
 def check_duplicate_patient_name(name: str = "", user=Depends(current_user)):
-    """Tìm nhanh các bệnh nhân đã có trùng họ tên (không phân biệt dấu) khi tiếp đón."""
+    """Tìm nhanh các bệnh nhân đã có trùng cả họ và tên (không phân biệt dấu/khoảng trắng thừa) khi tiếp đón."""
     cleaned = clean(name)
-    norm = strip_accents(cleaned)
+    norm = re.sub(r"\s+", " ", strip_accents(cleaned).strip().lower())
     if len(norm) < 2:
         return {"matches": []}
+    tokens = norm.split()
+    like_sql = " AND ".join("p.search_text LIKE ?" for _ in tokens[:6])
+    like_params = [f"%{t}%" for t in tokens[:6]]
     with db() as conn:
         rows = conn.execute(
-            """SELECT p.id, p.code, p.name, p.phone, p.yob, p.address, p.branch,
-                      COUNT(t.id) AS visits, MAX(t.visit_date) AS last_visit
-               FROM patients p
-               LEFT JOIN treatments t ON t.patient_id = p.id
-               WHERE p.search_text LIKE ?
-               GROUP BY p.id
-               ORDER BY MAX(t.visit_date) IS NULL, MAX(t.visit_date) DESC, p.id DESC
-               LIMIT 30""",
-            (f"%{norm}%",),
+            f"""SELECT p.id, p.code, p.name, p.phone, p.yob, p.address, p.branch,
+                       COUNT(t.id) AS visits, MAX(t.visit_date) AS last_visit
+                FROM patients p
+                LEFT JOIN treatments t ON t.patient_id = p.id
+                WHERE {like_sql}
+                GROUP BY p.id
+                ORDER BY MAX(t.visit_date) IS NULL, MAX(t.visit_date) DESC, p.id DESC
+                LIMIT 50""",
+            like_params,
         ).fetchall()
     cur_year = dt.date.today().year
     matches = []
     for r in rows:
-        if strip_accents(r["name"]) == norm:
+        r_norm = re.sub(r"\s+", " ", strip_accents(r["name"] or "").strip().lower())
+        if r_norm == norm:
             d = dict(r)
             d["age"] = (cur_year - d["yob"]) if d.get("yob") else None
             matches.append(d)

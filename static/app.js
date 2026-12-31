@@ -1345,7 +1345,7 @@ function resetDuplicateNameBubble() {
     if (pill) pill.classList.add('hidden');
 }
 
-function scheduleDuplicateNameCheck() {
+function scheduleDuplicateNameCheck(immediate = false) {
     // Chỉ kiểm tra trùng khi đang tạo bệnh nhân mới
     if (document.getElementById('pm-id')?.value) return;
     const rawName = (document.getElementById('pm-name')?.value || '').trim();
@@ -1364,10 +1364,9 @@ function scheduleDuplicateNameCheck() {
         return;
     }
 
-    pmDupTimer = setTimeout(async () => {
+    const runCheck = async () => {
         try {
             const res = await api(`/api/patients/check-duplicate?name=${encodeURIComponent(rawName)}`);
-            // Đảm bảo tên ô nhập chưa bị đổi trong lúc chờ API
             const currentNorm = normalizeViName(document.getElementById('pm-name')?.value || '');
             if (currentNorm !== norm) return;
 
@@ -1378,7 +1377,13 @@ function scheduleDuplicateNameCheck() {
                 bubble.classList.add('hidden');
             }
         } catch (_) {}
-    }, 220);
+    };
+
+    if (immediate) {
+        runCheck();
+    } else {
+        pmDupTimer = setTimeout(runCheck, 180);
+    }
 }
 
 function renderDuplicateNameBubble(matches) {
@@ -1388,28 +1393,28 @@ function renderDuplicateNameBubble(matches) {
     if (!bubble || !list) return;
 
     if (title) {
-        title.textContent = `Có ${matches.length} bệnh nhân trùng tên đang tồn tại`;
+        title.textContent = `Cảnh báo: Đã tồn tại ${matches.length} bệnh nhân trùng cả họ và tên!`;
     }
     list.innerHTML = matches.map(p => {
-        const yobStr = p.yob ? `SN ${p.yob}${p.age ? ` (${p.age}t)` : ''}` : 'Chưa rõ tuổi';
+        const yobStr = p.yob ? `SN ${p.yob}${p.age ? ` (${p.age} tuổi)` : ''}` : 'Chưa rõ năm sinh';
         const phoneStr = p.phone ? `📞 ${escapeHtml(p.phone)}` : 'Chưa có SĐT';
-        const addrStr = p.address ? `📍 ${escapeHtml(p.address)}` : '';
-        const visitsStr = p.visits > 0 ? `${p.visits} lần khám` : 'Chưa có đợt khám';
+        const addrStr = p.address ? `📍 ${escapeHtml(p.address)}` : 'Chưa có địa chỉ';
+        const visitsStr = p.visits > 0 ? `${p.visits} đợt điều trị` : 'Chưa có đợt điều trị';
         return `
             <button type="button" onclick="selectDuplicatePatientForNewTreatment(${p.id})"
-                    class="w-full text-left p-2.5 hover:bg-teal-50 rounded-xl transition flex items-center justify-between gap-2.5 group">
+                    class="w-full text-left p-2.5 bg-white hover:bg-teal-50 rounded-xl transition flex items-center justify-between gap-2.5 group my-1 border border-slate-100 hover:border-teal-300 shadow-sm">
                 <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-1.5 flex-wrap">
-                        <span class="font-extrabold text-slate-800 text-xs group-hover:text-teal-700">${escapeHtml(p.name)}</span>
+                        <span class="font-extrabold text-slate-800 text-xs sm:text-sm group-hover:text-teal-700">${escapeHtml(p.name)}</span>
                         <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[10px] font-mono font-bold">${escapeHtml(p.code || '')}</span>
-                        <span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 text-[10px] font-semibold">${yobStr}</span>
+                        <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">${yobStr}</span>
                     </div>
-                    <p class="text-[11px] text-slate-500 mt-0.5 truncate">${phoneStr}${addrStr ? ` • ${addrStr}` : ''}</p>
+                    <p class="text-[11px] text-slate-600 mt-0.5 truncate">${phoneStr} • ${addrStr}</p>
                     <p class="text-[10px] text-slate-400 mt-0.5">${visitsStr}${p.last_visit ? ` • Khám gần nhất: ${p.last_visit}` : ''}</p>
                 </div>
-                <span class="px-2.5 py-1.5 bg-teal-600 group-hover:bg-teal-700 text-white rounded-xl text-[11px] font-bold flex-shrink-0 shadow-sm flex items-center gap-1">
-                    <i class="fa-solid fa-plus text-[10px]"></i>
-                    <span>Nhập đợt mới</span>
+                <span class="px-3 py-2 bg-teal-600 group-hover:bg-teal-700 text-white rounded-xl text-[11px] font-bold flex-shrink-0 shadow-sm flex items-center gap-1.5">
+                    <i class="fa-solid fa-notes-medical text-[11px]"></i>
+                    <span>Đợt điều trị mới</span>
                 </span>
             </button>
         `;
@@ -1593,11 +1598,22 @@ async function submitPatientForm() {
         const normName = normalizeViName(name);
         if (pmDupConfirmedKey === normName) {
             payload.force = true;
-        } else if (pmDupMatches.length > 0) {
-            renderDuplicateNameBubble(pmDupMatches);
-            document.getElementById('pm-name')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-            showToast('Có bệnh nhân trùng tên — Hãy chọn bệnh nhân cũ để nhập đợt mới hoặc bấm "Không trùng"', 'warning');
-            return;
+        } else {
+            // Đảm bảo luôn kiểm tra trùng trực tiếp nếu bác sĩ bấm Lưu quá nhanh trước khi debounce kịp chạy
+            if (pmDupMatches.length === 0 && normName.length >= 2) {
+                try {
+                    const chk = await api(`/api/patients/check-duplicate?name=${encodeURIComponent(name)}`);
+                    if (chk && chk.matches && chk.matches.length > 0) {
+                        pmDupMatches = chk.matches;
+                    }
+                } catch (_) {}
+            }
+            if (pmDupMatches.length > 0) {
+                renderDuplicateNameBubble(pmDupMatches);
+                document.getElementById('pm-dup-bubble')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                showToast('Đã tồn tại bệnh nhân trùng họ và tên — Chọn bệnh nhân cũ để nhập đợt mới hoặc bấm "Không trùng"', 'warning');
+                return;
+            }
         }
         // Check if first treatment enabled
         const enableTreatment = document.getElementById('pm-enable-treatment')?.checked;

@@ -96,17 +96,30 @@ def install_desk(app, db, current_user):
                 for row in candidates:
                     n=fold(row['name'])
                     words=n.split()
-                    if not all(any(word.startswith(term) for word in words) for term in terms):
+                    if not words or not all(any(word.startswith(term) for word in words) for term in terms):
                         continue
-                    if n==query: rank=0
-                    elif (' '+query+' ') in (' '+n+' '): rank=1
-                    elif n.startswith(query): rank=2
-                    elif (' '+query) in (' '+n): rank=3
-                    else: rank=4
-                    matches.append((rank,n,-int(row['id']),int(row['id'])))
+                    given, surname, middle = words[-1], words[0], words[1:-1]
+                    if len(terms) == 1:
+                        t = terms[0]
+                        if given == t: rank = 0
+                        elif given.startswith(t): rank = 1
+                        elif t in middle: rank = 2
+                        elif any(w.startswith(t) for w in middle): rank = 3
+                        elif surname == t: rank = 4
+                        elif surname.startswith(t): rank = 5
+                        else: rank = 6
+                    else:
+                        if n == query: rank = 0
+                        elif n.endswith(' ' + query): rank = 1
+                        elif given in terms: rank = 2
+                        elif any(given.startswith(t) for t in terms): rank = 3
+                        elif any(any(m.startswith(t) for m in middle) for t in terms): rank = 4
+                        elif any(surname.startswith(t) for t in terms): rank = 5
+                        else: rank = 6
+                    matches.append((rank,given,n,-int(row['id']),int(row['id'])))
                 matches.sort()
                 total=len(matches)
-                ids=[m[3] for m in matches[offset:offset+limit]]
+                ids=[m[4] for m in matches[offset:offset+limit]]
                 if ids:
                     found=conn.execute(columns+' WHERE p.id IN ('+','.join('?' for _ in ids)+')',ids).fetchall()
                     by_id={int(r['id']):r for r in found}
