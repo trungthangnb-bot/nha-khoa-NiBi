@@ -1599,6 +1599,27 @@
                     </div>
                 </div>
 
+                <!-- VATECH EzDent-i X-Ray Link Panel (Admin on Local PC) -->
+                <div id="emr-xray-card" class="admin-only hidden bg-gradient-to-r from-sky-50 via-indigo-50/70 to-slate-50 border border-sky-200 rounded-2xl p-3.5 shadow-sm">
+                    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div class="flex items-center gap-3 min-w-0">
+                            <div id="emr-xray-icon" class="w-10 h-10 rounded-xl bg-sky-600 text-white flex items-center justify-center text-lg flex-shrink-0 shadow-sm">
+                                <i class="fa-solid fa-x-ray"></i>
+                            </div>
+                            <div class="min-w-0">
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <span class="text-xs font-extrabold text-slate-800 uppercase tracking-wide">Liên kết X-quang (EzDent-i)</span>
+                                    <span id="emr-xray-badge" class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-700">Đang kiểm tra...</span>
+                                </div>
+                                <p id="emr-xray-desc" class="text-[11px] text-slate-600 mt-0.5">Đang đối chiếu Họ tên & Năm sinh trên phần mềm EzDent-i...</p>
+                            </div>
+                        </div>
+                        <div id="emr-xray-actions" class="flex items-center gap-1.5 flex-shrink-0 flex-wrap">
+                            <!-- Populated dynamically by JS -->
+                        </div>
+                    </div>
+                </div>
+
                 <!-- Patient Notes Banner (Conditional: only shown when notes exist) -->
                 <div id="emr-patient-notes-container" class="hidden bg-amber-50 border border-amber-300/80 rounded-xl p-3.5 text-xs flex items-start gap-3 shadow-sm">
                     <div class="w-7 h-7 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center flex-shrink-0 mt-0.5">
@@ -3038,6 +3059,6 @@
     <div id="toast-container" class="fixed bottom-20 md:bottom-6 right-4 z-50 flex flex-col gap-2 pointer-events-none max-w-sm"></div>
 
     <!-- App JavaScript -->
-    <script src="/static/app.js?v=ai3.3-default-appts-today"></script>
+    <script src="/static/app.js?v=ai3.4-emr-ezdent"></script>
 </body>
 </html>

@@ -1765,6 +1765,9 @@ async function openPatientDetail(pid) {
             }
         }
 
+        // Tự động đối chiếu trạng thái X-quang EzDent-i (chạy ngầm, không chặn hiển thị hồ sơ)
+        initEmrXrayPanel(p);
+
         // Totals
         const totals = data.totals || { billed: 0, paid: 0, debt: 0 };
         document.getElementById('emr-total-billed').textContent = formatVND(totals.billed);
@@ -1922,6 +1925,208 @@ function renderEmrAppointments(appointments) {
 function editCurrentPatient() {
     if (!state.currentPatient) return;
     openPatientModal(state.currentPatient.patient);
+}
+
+// ==================== VATECH EZDENT-I X-RAY LINK IN EMR ====================
+let _emrXrayCheckSeq = 0;
+
+function _isLocalEzDentOrigin() {
+    const h = (window.location.hostname || '').toLowerCase();
+    return h === '127.0.0.1' || h === 'localhost' || h === '::1' || window.location.protocol === 'https:' && !h.endsWith('.onrender.com');
+}
+
+function initEmrXrayPanel(patient) {
+    const card = document.getElementById('emr-xray-card');
+    if (!card) return;
+    if (!state.user || state.user.role !== 'admin' || !_isLocalEzDentOrigin()) {
+        card.classList.add('hidden');
+        return;
+    }
+    card.classList.remove('hidden');
+    if (!patient.yob) {
+        renderEmrXrayState(patient.id, 'missing_year');
+        return;
+    }
+    checkEmrXrayStatus(patient.id);
+}
+
+function renderEmrXrayState(pid, status, customMsg = '') {
+    const badge = document.getElementById('emr-xray-badge');
+    const desc = document.getElementById('emr-xray-desc');
+    const actions = document.getElementById('emr-xray-actions');
+    const icon = document.getElementById('emr-xray-icon');
+    if (!badge || !desc || !actions) return;
+
+    const reloadBtn = `<button type="button" onclick="checkEmrXrayStatus(${pid})" title="Kiểm tra lại EzDent-i" class="p-2 bg-white hover:bg-slate-100 text-slate-500 border border-slate-200 rounded-xl text-xs transition"><i class="fa-solid fa-rotate-right"></i></button>`;
+
+    if (status === 'checking') {
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-700';
+        badge.innerHTML = '<i class="fa-solid fa-spinner fa-spin mr-1"></i>Đang kiểm tra';
+        desc.textContent = 'Đang đối chiếu Họ tên & Năm sinh trên phần mềm X-quang EzDent-i...';
+        actions.innerHTML = '';
+        if (icon) icon.className = 'w-10 h-10 rounded-xl bg-sky-600 text-white flex items-center justify-center text-lg flex-shrink-0 shadow-sm';
+    } else if (status === 'existing') {
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-800 border border-emerald-200';
+        badge.innerHTML = '<i class="fa-solid fa-circle-check mr-1"></i>Đã có hồ sơ X-quang';
+        desc.textContent = 'Khớp chính xác Họ tên & Năm sinh trên EzDent-i. Bấm để mở thẳng phim X-quang.';
+        actions.innerHTML = `
+            <button type="button" onclick="emrOpenExistingXray(${pid}, this)" class="px-3.5 py-2 bg-sky-600 hover:bg-sky-700 text-white rounded-xl text-xs font-bold shadow-sm transition flex items-center gap-1.5">
+                <i class="fa-solid fa-x-ray"></i>
+                <span>Mở phim EzDent-i</span>
+            </button>
+            ${reloadBtn}
+        `;
+        if (icon) icon.className = 'w-10 h-10 rounded-xl bg-emerald-600 text-white flex items-center justify-center text-lg flex-shrink-0 shadow-sm';
+    } else if (status === 'possible_match') {
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-800 border border-amber-300';
+        badge.innerHTML = '<i class="fa-solid fa-magnifying-glass mr-1"></i>Có hồ sơ gần khớp';
+        desc.textContent = 'Tìm thấy hồ sơ cùng Năm sinh và tên không dấu trên EzDent-i. Kiểm tra kỹ khi mở.';
+        actions.innerHTML = `
+            <button type="button" onclick="emrOpenExistingXray(${pid}, this)" class="px-3 py-2 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-xs font-bold shadow-sm transition flex items-center gap-1.5">
+                <i class="fa-solid fa-x-ray"></i>
+                <span>Mở hồ sơ này</span>
+            </button>
+            <button type="button" onclick="emrOpenEzDentApp(this)" class="px-2.5 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl text-xs font-semibold transition">Mở EzDent-i</button>
+            ${reloadBtn}
+        `;
+        if (icon) icon.className = 'w-10 h-10 rounded-xl bg-amber-500 text-white flex items-center justify-center text-lg flex-shrink-0 shadow-sm';
+    } else if (status === 'new') {
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200';
+        badge.textContent = 'Chưa có trên EzDent-i';
+        desc.textContent = 'Chưa có hồ sơ X-quang của bệnh nhân này. Bấm để tự tạo hồ sơ & mở chụp phim.';
+        actions.innerHTML = `
+            <button type="button" onclick="emrCreateAndOpenXray(${pid}, this)" class="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl text-xs font-bold shadow-sm transition flex items-center gap-1.5">
+                <i class="fa-solid fa-plus"></i>
+                <span>Tạo & Mở EzDent-i</span>
+            </button>
+            ${reloadBtn}
+        `;
+        if (icon) icon.className = 'w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center text-lg flex-shrink-0 shadow-sm';
+    } else if (status === 'ambiguous') {
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-100 text-rose-800 border border-rose-200';
+        badge.innerHTML = '<i class="fa-solid fa-triangle-exclamation mr-1"></i>Nhiều hồ sơ trùng tên';
+        desc.textContent = 'Trên EzDent-i có từ 2 hồ sơ trùng tên & năm sinh — hãy mở EzDent-i tự chọn để tránh nhầm phim.';
+        actions.innerHTML = `
+            <button type="button" onclick="emrOpenEzDentApp(this)" class="px-3.5 py-2 bg-slate-800 hover:bg-slate-900 text-white rounded-xl text-xs font-bold shadow-sm transition flex items-center gap-1.5">
+                <i class="fa-solid fa-up-right-from-square"></i>
+                <span>Mở EzDent-i tự chọn</span>
+            </button>
+            ${reloadBtn}
+        `;
+        if (icon) icon.className = 'w-10 h-10 rounded-xl bg-rose-600 text-white flex items-center justify-center text-lg flex-shrink-0 shadow-sm';
+    } else if (status === 'missing_year') {
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700';
+        badge.textContent = 'Thiếu Năm sinh';
+        desc.textContent = 'Cần nhập Năm sinh của bệnh nhân để đối khớp an toàn với phần mềm EzDent-i.';
+        actions.innerHTML = `
+            <button type="button" onclick="editCurrentPatient()" class="px-3 py-2 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 rounded-xl text-xs font-bold transition">Nhập năm sinh</button>
+            <button type="button" onclick="emrOpenEzDentApp(this)" class="px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl text-xs font-semibold transition">Mở EzDent-i</button>
+        `;
+        if (icon) icon.className = 'w-10 h-10 rounded-xl bg-slate-500 text-white flex items-center justify-center text-lg flex-shrink-0 shadow-sm';
+    } else {
+        badge.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-200 text-slate-700';
+        badge.textContent = status === 'busy' ? 'Đang bận' : 'Chưa kết nối';
+        desc.textContent = customMsg || 'Chưa kết nối được cầu nối VATECH EzDent-i trên máy tính này.';
+        actions.innerHTML = `
+            <button type="button" onclick="emrOpenEzDentApp(this)" class="px-3 py-2 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-xl text-xs font-semibold transition">Mở EzDent-i</button>
+            ${reloadBtn}
+        `;
+        if (icon) icon.className = 'w-10 h-10 rounded-xl bg-slate-500 text-white flex items-center justify-center text-lg flex-shrink-0 shadow-sm';
+    }
+}
+
+async function checkEmrXrayStatus(pid) {
+    const mySeq = ++_emrXrayCheckSeq;
+    renderEmrXrayState(pid, 'checking');
+    try {
+        const res = await api('/api/desk/check-ezdent', {
+            method: 'POST',
+            headers: { 'X-NiBi-Desk': 'check-ezdent' },
+            body: { patient_id: pid }
+        });
+        if (mySeq !== _emrXrayCheckSeq) return;
+        renderEmrXrayState(pid, (res && res.status) || 'sdk_error');
+    } catch (e) {
+        if (mySeq !== _emrXrayCheckSeq) return;
+        renderEmrXrayState(pid, 'sdk_error', e.message);
+    }
+}
+
+async function emrOpenExistingXray(pid, btn) {
+    const orig = btn ? btn.innerHTML : '';
+    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>Đang mở...</span>'; }
+    try {
+        const res = await api('/api/desk/find-ezdent', {
+            method: 'POST',
+            headers: { 'X-NiBi-Desk': 'find-ezdent' },
+            body: { patient_id: pid }
+        });
+        const st = res && res.status;
+        if (st === 'open_requested') {
+            showToast('🩻 Đã gửi lệnh mở đúng hồ sơ bệnh nhân trên EzDent-i!', 'success');
+        } else if (st === 'no_match') {
+            renderEmrXrayState(pid, 'new');
+            showToast('Không tìm thấy hồ sơ trên EzDent-i — bạn có thể bấm Tạo & Mở mới', 'warning');
+        } else if (st === 'ambiguous') {
+            renderEmrXrayState(pid, 'ambiguous');
+            showToast('Có nhiều hồ sơ trùng trên EzDent-i, hãy mở thủ công để chọn đúng người', 'warning');
+        } else if (st === 'busy') {
+            showToast('EzDent-i đang xử lý yêu cầu khác, thử lại sau 2 giây', 'warning');
+        } else {
+            showToast('Không mở được hồ sơ qua EzDent-i SDK', 'error');
+        }
+    } catch (e) {
+        showToast(e.message, 'error');
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = orig; }
+    }
+}
+
+async function emrCreateAndOpenXray(pid, btn) {
+    const orig = btn ? btn.innerHTML : '';
+    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i><span>Đang tạo...</span>'; }
+    try {
+        const res = await api('/api/desk/create-ezdent', {
+            method: 'POST',
+            headers: { 'X-NiBi-Desk': 'create-ezdent' },
+            body: { patient_id: pid }
+        });
+        const st = res && res.status;
+        if (st === 'created_open_requested') {
+            showToast('🩻 Đã tạo hồ sơ mới & mở thẳng trên phần mềm EzDent-i!', 'success');
+            renderEmrXrayState(pid, 'existing');
+        } else if (st === 'already_exists') {
+            showToast('Hồ sơ đã tồn tại trên EzDent-i — bấm Mở phim để xem', 'info');
+            renderEmrXrayState(pid, 'existing');
+        } else if (st === 'ambiguous') {
+            renderEmrXrayState(pid, 'ambiguous');
+            showToast('Có nhiều hồ sơ trùng trên EzDent-i, vui lòng kiểm tra trực tiếp', 'warning');
+        } else if (st === 'busy') {
+            showToast('EzDent-i đang bận, vui lòng thử lại sau vài giây', 'warning');
+        } else {
+            showToast('Chưa xác nhận tạo được hồ sơ trên EzDent-i', 'error');
+        }
+    } catch (e) {
+        showToast(e.message, 'error');
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = orig; }
+    }
+}
+
+async function emrOpenEzDentApp(btn) {
+    const orig = btn ? btn.innerHTML : '';
+    if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i>'; }
+    try {
+        await api('/api/desk/open-ezdent', {
+            method: 'POST',
+            headers: { 'X-NiBi-Desk': 'open-ezdent' }
+        });
+        showToast('🩻 Đã gửi lệnh mở phần mềm EzDent-i!', 'success');
+    } catch (e) {
+        showToast(e.message, 'error');
+    } finally {
+        if (btn) { btn.disabled = false; btn.innerHTML = orig; }
+    }
 }
 
 function deleteCurrentPatient() {
